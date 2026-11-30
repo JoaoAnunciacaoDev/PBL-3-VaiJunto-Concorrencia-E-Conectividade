@@ -1,4 +1,112 @@
 services:
+  besu-a:
+    image: hyperledger/besu:24.10.0
+    command: [
+      "--genesis-file=/config/genesis.json",
+      "--data-path=/var/lib/besu",
+      "--node-private-key-file=/config/key",
+      "--sync-mode=FULL",
+      "--rpc-http-enabled",
+      "--rpc-http-host=0.0.0.0",
+      "--rpc-http-port=8545",
+      "--rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL",
+      "--rpc-http-cors-origins=*",
+      "--host-allowlist=*",
+      "--min-gas-price=0",
+      "--p2p-host=${BESU_A_P2P_HOST:-172.28.0.11}",
+      "--p2p-port=30303",
+      "--bootnodes=${BESU_A_BOOTNODES:-enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@172.28.0.12:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@172.28.0.13:30303}"
+    ]
+    ports:
+      - "8545:8545"
+      - "30303:30303"
+    volumes:
+      - ../blockchain/genesis.json:/config/genesis.json:ro
+      - ../blockchain/nodes/node-a/key:/config/key:ro
+      - besu-a-data:/var/lib/besu
+    networks:
+      vaijunto-net:
+        ipv4_address: 172.28.0.11
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8545'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  besu-b:
+    image: hyperledger/besu:24.10.0
+    command: [
+      "--genesis-file=/config/genesis.json",
+      "--data-path=/var/lib/besu",
+      "--node-private-key-file=/config/key",
+      "--sync-mode=FULL",
+      "--rpc-http-enabled",
+      "--rpc-http-host=0.0.0.0",
+      "--rpc-http-port=8545",
+      "--rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL",
+      "--rpc-http-cors-origins=*",
+      "--host-allowlist=*",
+      "--min-gas-price=0",
+      "--p2p-host=${BESU_B_P2P_HOST:-172.28.0.12}",
+      "--p2p-port=30303",
+      "--bootnodes=${BESU_B_BOOTNODES:-enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@172.28.0.11:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@172.28.0.13:30303}"
+    ]
+    ports:
+      - "8547:8545"
+      - "30304:30303"
+    volumes:
+      - ../blockchain/genesis.json:/config/genesis.json:ro
+      - ../blockchain/nodes/node-b/key:/config/key:ro
+      - besu-b-data:/var/lib/besu
+    networks:
+      vaijunto-net:
+        ipv4_address: 172.28.0.12
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8545'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  besu-c:
+    image: hyperledger/besu:24.10.0
+    command: [
+      "--genesis-file=/config/genesis.json",
+      "--data-path=/var/lib/besu",
+      "--node-private-key-file=/config/key",
+      "--sync-mode=FULL",
+      "--rpc-http-enabled",
+      "--rpc-http-host=0.0.0.0",
+      "--rpc-http-port=8545",
+      "--rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL",
+      "--rpc-http-cors-origins=*",
+      "--host-allowlist=*",
+      "--min-gas-price=0",
+      "--p2p-host=${BESU_C_P2P_HOST:-172.28.0.13}",
+      "--p2p-port=30303",
+      "--bootnodes=${BESU_C_BOOTNODES:-enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@172.28.0.11:30303,enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@172.28.0.12:30303}"
+    ]
+    ports:
+      - "8549:8545"
+      - "30305:30303"
+    volumes:
+      - ../blockchain/genesis.json:/config/genesis.json:ro
+      - ../blockchain/nodes/node-c/key:/config/key:ro
+      - besu-c-data:/var/lib/besu
+    networks:
+      vaijunto-net:
+        ipv4_address: 172.28.0.13
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8545'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
   empresa-a:
     image: vaijunto:local
     build:
@@ -17,6 +125,8 @@ services:
       - "8081:8081"   # API REST inter-servidores Empresa A
     volumes:
       - empresa-a-storage:/app/storage
+    networks:
+      - vaijunto-net
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/internal/v1/health || exit 1"]
       interval: 2s
@@ -40,6 +150,8 @@ services:
       - "8083:8081"   # API REST inter-servidores Empresa B
     volumes:
       - empresa-b-storage:/app/storage
+    networks:
+      - vaijunto-net
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/internal/v1/health || exit 1"]
       interval: 2s
@@ -63,6 +175,8 @@ services:
       - "8085:8081"   # API REST inter-servidores Empresa C
     volumes:
       - empresa-c-storage:/app/storage
+    networks:
+      - vaijunto-net
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/internal/v1/health || exit 1"]
       interval: 2s
@@ -81,6 +195,8 @@ services:
     environment:
       - VAIJUNTO_SERVER_ADDR=empresa-a:8080
     entrypoint: ["/app/bin/api-client"]
+    networks:
+      - vaijunto-net
     stdin_open: true
     tty: true
 
@@ -94,6 +210,8 @@ services:
       "/app/bin/seed",
       "-servers=empresa-a=empresa-a:8080,empresa-b=empresa-b:8080,empresa-c=empresa-c:8080"
     ]
+    networks:
+      - vaijunto-net
     depends_on:
       empresa-a:
         condition: service_healthy
@@ -116,6 +234,8 @@ services:
       "-passengers=30",
       "-duration=15s"
     ]
+    networks:
+      - vaijunto-net
     depends_on:
       empresa-a:
         condition: service_healthy
@@ -127,6 +247,16 @@ services:
         condition: service_completed_successfully
 
 volumes:
+  besu-a-data:
+  besu-b-data:
+  besu-c-data:
   empresa-a-storage:
   empresa-b-storage:
   empresa-c-storage:
+
+networks:
+  vaijunto-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
