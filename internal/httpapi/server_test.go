@@ -124,6 +124,10 @@ func (m *mockRepo) GetReputationByUserID(userID uuid.UUID) (*models.UserReputati
 	return &models.UserReputation{UserID: userID}, nil
 }
 
+func (m *mockRepo) GetUserByID(_ uuid.UUID) (*models.User, error) {
+	return nil, errors.New("not found")
+}
+
 func (m *mockRepo) CancelReservationByRideCancellation(_ uuid.UUID, _ string) ([]models.ReservedSegment, error) {
 	return nil, nil
 }

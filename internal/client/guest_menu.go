@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
+	"strings"
+
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/enum"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/utils"
-	"io"
 )
 
 func runGuestMenu(tcpClient *TCPClient, input *bufio.Reader, output io.Writer, options TerminalOptions) enum.MenuResult {
@@ -85,16 +88,34 @@ func registerUser(tcpClient *TCPClient, input *bufio.Reader, output io.Writer, o
 		return true
 	}
 
+	docID, err := readLine(input, output, "CPF/Documento único p/ identidade global (deixe vazio p/ usar e-mail): ")
+	if err != nil {
+		docID = email
+	}
+	if strings.TrimSpace(docID) == "" {
+		docID = email
+	}
+
 	role := options.DefaultRole
 	if options.AllowRoleSelection {
 		role = chooseRole(input, output)
 	}
 
+	wallet, wErr := loadWalletForUser(tcpClient.WalletsDir, email, "")
+	walletAddr := ""
+	idHash := ""
+	if wErr == nil && wallet != nil {
+		walletAddr = wallet.Address.Hex()
+		idHash = fmt.Sprintf("0x%x", chain.IdentityHash(docID))
+	}
+
 	payload, err := json.Marshal(protocol.CreateUserRequest{
-		Name:     name,
-		Email:    email,
-		Password: password,
-		Role:     role,
+		Name:          name,
+		Email:         email,
+		Password:      password,
+		Role:          role,
+		WalletAddress: walletAddr,
+		IdentityHash:  idHash,
 	})
 
 	if err != nil {
@@ -110,6 +131,14 @@ func registerUser(tcpClient *TCPClient, input *bufio.Reader, output io.Writer, o
 	}
 
 	fmt.Fprintln(output, response.Message)
+	if response.Success == "success" && wallet != nil {
+		var created protocol.UserResponse
+		_ = json.Unmarshal(response.Payload, &created)
+		fmt.Fprintf(output, "Carteira local ECDSA: %s\n", wallet.Address.Hex())
+		if regErr := signAndRegisterOnChain(tcpClient, wallet, idHash, created.CompanyID, role); regErr != nil {
+			fmt.Fprintf(output, "Aviso blockchain: %v\n", regErr)
+		}
+	}
 	return true
 }
 
@@ -150,6 +179,11 @@ func login(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) (protoco
 	if err := json.Unmarshal(response.Payload, &user); err != nil {
 		fmt.Fprintln(output, "O servidor retornou uma resposta inválida.")
 		return protocol.UserResponse{}, false, true
+	}
+
+	tcpClient.User = user
+	if w, wErr := loadWalletForUser(tcpClient.WalletsDir, user.Email, user.WalletAddress); wErr == nil {
+		tcpClient.Wallet = w
 	}
 
 	fmt.Fprintf(output, "%s, %s!\n", response.Message, user.Name)

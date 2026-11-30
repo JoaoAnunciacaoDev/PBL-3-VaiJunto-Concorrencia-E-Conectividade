@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/consortium"
@@ -59,24 +60,42 @@ func (s *Server) handleConfirmReservation(payload json.RawMessage, session *Sess
 
 	// Se o coordenador 2PC estiver habilitado, executa o Two-Phase Commit distribuído
 	if s.coordinator != nil {
-		reservationID := uuid.New()
+		reservationID := dto.ReservationID
+		if reservationID == uuid.Nil {
+			reservationID = uuid.New()
+		}
 		passengerName := session.UserName
 		passengerEmail := ""
+		passengerWallet := ""
 		if u, uErr := s.repository.GetUserByID(session.UserID); uErr == nil {
 			if u.Name != "" {
 				passengerName = u.Name
 			}
 			passengerEmail = u.Email
+			passengerWallet = u.WalletAddress
 		}
 
 		bookingInfo := consortium.PassengerBookingInfo{
-			ReservationID:  reservationID,
-			PassengerID:    session.UserID,
-			PassengerName:  passengerName,
-			PassengerEmail: passengerEmail,
+			ReservationID:   reservationID,
+			PassengerID:     session.UserID,
+			PassengerName:   passengerName,
+			PassengerEmail:  passengerEmail,
+			PassengerWallet: passengerWallet,
 		}
 
-		if err := s.coordinator.ConfirmItineraryWithPassenger(bookingInfo, dto.Segments); err != nil {
+		var beforeCommit func() error
+		if s.chain != nil {
+			if strings.TrimSpace(dto.SignedTx) == "" {
+				return protocol.Response{Success: "error", Message: "Transação assinada da blockchain (signed_tx) é obrigatória para confirmar reserva."}
+			}
+			signedTx := dto.SignedTx
+			beforeCommit = func() error {
+				_, cErr := s.sendChainTx(signedTx)
+				return cErr
+			}
+		}
+
+		if err := s.coordinator.ConfirmItineraryWithHook(bookingInfo, dto.Segments, beforeCommit); err != nil {
 			return protocol.Response{Success: "error", Message: err.Error()}
 		}
 
@@ -123,7 +142,7 @@ func (s *Server) reservationResponse(reservation models.Reservation) (protocol.R
 	segments := make([]protocol.ReservationStageResponse, 0, len(reservation.Segments))
 	for _, reservedSegment := range reservation.Segments {
 		var stage *models.Stage
-		var compID, driverName string
+		var compID, driverName, driverWallet string
 		var driverID uuid.UUID
 		compID = reservedSegment.CompanyID
 		if compID == "" {
@@ -135,9 +154,15 @@ func (s *Server) reservationResponse(reservation models.Reservation) (protocol.R
 		if err == nil {
 			driverID = ride.DriverID
 			driverName = ride.DriverName
-			if driverName == "" {
+			driverWallet = ride.DriverWallet
+			if driverName == "" || driverWallet == "" {
 				if d, dErr := s.repository.GetUserByID(ride.DriverID); dErr == nil {
-					driverName = d.Name
+					if driverName == "" {
+						driverName = d.Name
+					}
+					if driverWallet == "" {
+						driverWallet = d.WalletAddress
+					}
 				}
 			}
 			for index := range ride.Segments {
@@ -173,6 +198,7 @@ func (s *Server) reservationResponse(reservation models.Reservation) (protocol.R
 
 			driverID = remoteRide.DriverID
 			driverName = remoteRide.DriverName
+			driverWallet = remoteRide.DriverWallet
 
 			for index := range remoteRide.Segments {
 				if remoteRide.Segments[index].ID == reservedSegment.SegmentID {
@@ -192,17 +218,18 @@ func (s *Server) reservationResponse(reservation models.Reservation) (protocol.R
 		}
 
 		segments = append(segments, protocol.ReservationStageResponse{
-			RideID:      reservedSegment.RideID,
-			SegmentID:   reservedSegment.SegmentID,
-			CompanyID:   compID,
-			DriverID:    driverID,
-			DriverName:  driverName,
-			Status:      stage.GetStatus(),
-			Origin:      stage.Origin,
-			Destination: stage.Destination,
-			DepartureAt: stage.DepartureAt,
-			ArrivalAt:   stage.ArrivalAt,
-			PriceCents:  stage.PriceCents,
+			RideID:       reservedSegment.RideID,
+			SegmentID:    reservedSegment.SegmentID,
+			CompanyID:    compID,
+			DriverID:     driverID,
+			DriverName:   driverName,
+			DriverWallet: driverWallet,
+			Status:       stage.GetStatus(),
+			Origin:       stage.Origin,
+			Destination:  stage.Destination,
+			DepartureAt:  stage.DepartureAt,
+			ArrivalAt:    stage.ArrivalAt,
+			PriceCents:   stage.PriceCents,
 		})
 	}
 
@@ -259,6 +286,12 @@ func (s *Server) handleCancelReservation(payload json.RawMessage, session *Sessi
 				}
 				break
 			}
+		}
+	}
+
+	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
+			return protocol.Response{Success: "error", Message: "Falha ao cancelar reserva na blockchain: " + err.Error()}
 		}
 	}
 

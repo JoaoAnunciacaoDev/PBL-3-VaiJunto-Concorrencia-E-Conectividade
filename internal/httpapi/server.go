@@ -29,15 +29,18 @@ type RepositoryReader interface {
 	CancelSegmentBooking(segmentID, reservationID, passengerID uuid.UUID) error
 	SaveRating(rating *models.Rating) error
 	GetReputationByUserID(userID uuid.UUID) (*models.UserReputation, error)
+	GetUserByID(id uuid.UUID) (*models.User, error)
 	CancelReservationByRideCancellation(reservationID uuid.UUID, companyID string) ([]models.ReservedSegment, error)
 }
 
 type txPrepareMeta struct {
 	RideID               uuid.UUID
 	ReservationID        uuid.UUID
+	SegmentIndex         int
 	PassengerID          uuid.UUID
 	PassengerName        string
 	PassengerEmail       string
+	PassengerWallet      string
 	CoordinatorCompanyID string
 }
 
@@ -114,6 +117,7 @@ func (s *HTTPServer) setupRoutes() {
 		// Endpoints de reputação e propagação de cancelamento de carona
 		v1.POST("/reputation/records", s.handleReceiveReputationRecord)
 		v1.GET("/reputation/:userID", s.handleGetReputation)
+		v1.GET("/users/:userID/wallet", s.handleGetUserWallet)
 		v1.POST("/reservations/:reservationID/ride-cancelled", s.handleRemoteRideCancelled)
 	}
 }

@@ -18,6 +18,11 @@ func authenticatedMenu(tcpClient *TCPClient, input *bufio.Reader, output io.Writ
 			companyHeader = fmt.Sprintf(" [%s]", user.CompanyID)
 		}
 		fmt.Fprintf(output, "\n=== Área de %s%s ===\n", user.Name, companyHeader)
+		if tcpClient.Wallet != nil {
+			if info, enabled, err := fetchChainInfo(tcpClient, tcpClient.Wallet.Address.Hex()); err == nil && enabled {
+				fmt.Fprintf(output, "Carteira: %s | Saldo VJT: %s\n", tcpClient.Wallet.Address.Hex(), formatCents(int(info.BalanceCents)))
+			}
+		}
 		fmt.Fprintln(output, "1 - Ver meu perfil")
 		fmt.Fprintln(output, "2 - Opções de passageiro")
 
@@ -103,6 +108,12 @@ func showMyProfile(tcpClient *TCPClient, output io.Writer) bool {
 		company = "Não informada"
 	}
 	fmt.Fprintf(output, "Nome: %s\nE-mail: %s\nPerfil: %s\nEmpresa: %s\n", user.Name, user.Email, profile, company)
+	if user.WalletAddress != "" {
+		fmt.Fprintf(output, "Carteira: %s\n", user.WalletAddress)
+		if info, enabled, cErr := fetchChainInfo(tcpClient, user.WalletAddress); cErr == nil && enabled {
+			fmt.Fprintf(output, "Saldo VJT: %s\n", formatCents(int(info.BalanceCents)))
+		}
+	}
 	return true
 }
 

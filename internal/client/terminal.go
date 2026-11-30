@@ -13,6 +13,7 @@ type TerminalOptions struct {
 	Title              string
 	DefaultRole        models.UserRole
 	AllowRoleSelection bool
+	WalletsDir         string
 }
 
 // RunTerminal inicia a interface de terminal para interação com o usuário.
@@ -29,6 +30,11 @@ func RunTerminal(address string, input *bufio.Reader, output io.Writer, options 
 
 		if shouldExit {
 			return nil
+		}
+
+		tcpClient.WalletsDir = options.WalletsDir
+		if tcpClient.WalletsDir == "" {
+			tcpClient.WalletsDir = DefaultWalletsDir()
 		}
 
 		// Se a conexão for bem-sucedida, executa o menu do convidado

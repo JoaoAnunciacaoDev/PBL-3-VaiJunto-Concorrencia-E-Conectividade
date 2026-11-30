@@ -17,7 +17,13 @@ func main() {
 		defaultAddr = envAddr
 	}
 
+	defaultWallets := os.Getenv("VAIJUNTO_WALLETS_DIR")
+	if defaultWallets == "" {
+		defaultWallets = client.DefaultWalletsDir()
+	}
+
 	address := flag.String("addr", defaultAddr, "endereço TCP do servidor no formato host:porta")
+	walletsDir := flag.String("wallets-dir", defaultWallets, "diretório local para armazenamento das carteiras ECDSA")
 	flag.Parse()
 
 	err := client.RunTerminal(
@@ -28,6 +34,7 @@ func main() {
 			Title:              "VaiJunto",
 			DefaultRole:        models.RolePassenger,
 			AllowRoleSelection: true,
+			WalletsDir:         *walletsDir,
 		},
 	)
 

@@ -42,6 +42,14 @@ func (r *Repository) SaveSegmentBooking(booking *models.SegmentBooking) error {
 				existing.ReservationID = booking.ReservationID
 				changed = true
 			}
+			if existing.SegmentIndex == 0 && booking.SegmentIndex > 0 {
+				existing.SegmentIndex = booking.SegmentIndex
+				changed = true
+			}
+			if existing.PassengerWallet == "" && booking.PassengerWallet != "" {
+				existing.PassengerWallet = booking.PassengerWallet
+				changed = true
+			}
 			if changed {
 				return r.saveStateLocked()
 			}
@@ -272,25 +280,29 @@ func (r *Repository) GetConfirmedPassengersForRide(rideID uuid.UUID) (map[uuid.U
 		if reservation.Status != enum.Confirmada {
 			continue
 		}
-		for _, seg := range reservation.Segments {
+		for segIdx, seg := range reservation.Segments {
 			if seg.RideID != rideID {
 				continue
 			}
 			name := ""
 			email := ""
+			wallet := ""
 			if u, ok := r.userByIDLocked(reservation.PassengerID); ok {
 				name = u.Name
 				email = u.Email
+				wallet = u.WalletAddress
 			}
 			addPassenger(seg.SegmentID, models.SegmentBooking{
-				ReservationID:  reservation.ID,
-				RideID:         rideID,
-				SegmentID:      seg.SegmentID,
-				PassengerID:    reservation.PassengerID,
-				PassengerName:  name,
-				PassengerEmail: email,
-				CompanyID:      seg.CompanyID,
-				CreatedAt:      reservation.CreatedAt,
+				ReservationID:   reservation.ID,
+				SegmentIndex:    segIdx,
+				RideID:          rideID,
+				SegmentID:       seg.SegmentID,
+				PassengerID:     reservation.PassengerID,
+				PassengerName:   name,
+				PassengerEmail:  email,
+				PassengerWallet: wallet,
+				CompanyID:       seg.CompanyID,
+				CreatedAt:       reservation.CreatedAt,
 			})
 		}
 	}

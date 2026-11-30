@@ -17,9 +17,11 @@ type PrepareRequest struct {
 	CoordinatorCompanyID string    `json:"coordinator_company_id" binding:"required"`
 	LamportClock         uint64    `json:"lamport_clock"`
 	ReservationID        uuid.UUID `json:"reservation_id,omitempty"`
+	SegmentIndex         int       `json:"segment_index,omitempty"`
 	PassengerID          uuid.UUID `json:"passenger_id" binding:"required"`
 	PassengerName        string    `json:"passenger_name,omitempty"`
 	PassengerEmail       string    `json:"passenger_email,omitempty"`
+	PassengerWallet      string    `json:"passenger_wallet,omitempty"`
 	RideID               uuid.UUID `json:"ride_id" binding:"required"`
 }
 
@@ -36,9 +38,11 @@ type CommitRequest struct {
 	CoordinatorCompanyID string    `json:"coordinator_company_id" binding:"required"`
 	RideID               uuid.UUID `json:"ride_id"`
 	ReservationID        uuid.UUID `json:"reservation_id,omitempty"`
+	SegmentIndex         int       `json:"segment_index,omitempty"`
 	PassengerID          uuid.UUID `json:"passenger_id,omitempty"`
 	PassengerName        string    `json:"passenger_name,omitempty"`
 	PassengerEmail       string    `json:"passenger_email,omitempty"`
+	PassengerWallet      string    `json:"passenger_wallet,omitempty"`
 }
 
 // CommitResponse responde ao coordenador sobre a efetivação da reserva.
@@ -187,25 +191,29 @@ func (s *HTTPServer) handlePrepare(c *gin.Context) {
 	s.setTxMeta(segmentIDParam, req.TxID, txPrepareMeta{
 		RideID:               req.RideID,
 		ReservationID:        req.ReservationID,
+		SegmentIndex:         req.SegmentIndex,
 		PassengerID:          req.PassengerID,
 		PassengerName:        req.PassengerName,
 		PassengerEmail:       req.PassengerEmail,
+		PassengerWallet:      req.PassengerWallet,
 		CoordinatorCompanyID: req.CoordinatorCompanyID,
 	})
 
 	// 6. Registra o PREPARE de forma durável no Write-Ahead Log
 	// Se a escrita no disco falhar, o voto afirmativo NÃO PODE ser emitido!
 	if err := s.wal.Append(consortium.WALEntry{
-		TxID:           req.TxID,
-		Role:           "participant",
-		Status:         consortium.TxPrepared,
-		CoordinatorID:  req.CoordinatorCompanyID,
-		SegmentIDs:     []string{segmentIDParam},
-		ReservationID:  req.ReservationID,
-		PassengerID:    req.PassengerID,
-		PassengerName:  req.PassengerName,
-		PassengerEmail: req.PassengerEmail,
-		UpdatedAt:      time.Now(),
+		TxID:            req.TxID,
+		Role:            "participant",
+		Status:          consortium.TxPrepared,
+		CoordinatorID:   req.CoordinatorCompanyID,
+		SegmentIDs:      []string{segmentIDParam},
+		ReservationID:   req.ReservationID,
+		SegmentIndex:    req.SegmentIndex,
+		PassengerID:     req.PassengerID,
+		PassengerName:   req.PassengerName,
+		PassengerEmail:  req.PassengerEmail,
+		PassengerWallet: req.PassengerWallet,
+		UpdatedAt:       time.Now(),
 	}); err != nil {
 		log.Printf("[httpapi] falha crítica ao registrar PREPARED no WAL tx_id=%s: %v", req.TxID, err)
 		s.lockStore.Release(segmentIDParam, req.TxID)
@@ -386,13 +394,18 @@ func (s *HTTPServer) persistBookingFromCommit(
 	segmentID, rideID uuid.UUID,
 ) error {
 	resID := req.ReservationID
+	segIdx := req.SegmentIndex
 	paxID := req.PassengerID
 	paxName := req.PassengerName
 	paxEmail := req.PassengerEmail
+	paxWallet := req.PassengerWallet
 	companyID := req.CoordinatorCompanyID
 
 	if resID == uuid.Nil {
 		resID = meta.ReservationID
+	}
+	if segIdx == 0 && meta.SegmentIndex > 0 {
+		segIdx = meta.SegmentIndex
 	}
 	if paxID == uuid.Nil {
 		paxID = meta.PassengerID
@@ -403,6 +416,9 @@ func (s *HTTPServer) persistBookingFromCommit(
 	if paxEmail == "" {
 		paxEmail = meta.PassengerEmail
 	}
+	if paxWallet == "" {
+		paxWallet = meta.PassengerWallet
+	}
 	if companyID == "" {
 		companyID = meta.CoordinatorCompanyID
 	}
@@ -410,6 +426,9 @@ func (s *HTTPServer) persistBookingFromCommit(
 	for _, entry := range walEntries {
 		if resID == uuid.Nil && entry.ReservationID != uuid.Nil {
 			resID = entry.ReservationID
+		}
+		if segIdx == 0 && entry.SegmentIndex > 0 {
+			segIdx = entry.SegmentIndex
 		}
 		if paxID == uuid.Nil && entry.PassengerID != uuid.Nil {
 			paxID = entry.PassengerID
@@ -420,6 +439,9 @@ func (s *HTTPServer) persistBookingFromCommit(
 		if paxEmail == "" && entry.PassengerEmail != "" {
 			paxEmail = entry.PassengerEmail
 		}
+		if paxWallet == "" && entry.PassengerWallet != "" {
+			paxWallet = entry.PassengerWallet
+		}
 	}
 
 	if paxID == uuid.Nil {
@@ -427,15 +449,17 @@ func (s *HTTPServer) persistBookingFromCommit(
 	}
 
 	return s.repo.SaveSegmentBooking(&models.SegmentBooking{
-		TxID:           req.TxID,
-		ReservationID:  resID,
-		RideID:         rideID,
-		SegmentID:      segmentID,
-		PassengerID:    paxID,
-		PassengerName:  paxName,
-		PassengerEmail: paxEmail,
-		CompanyID:      companyID,
-		CreatedAt:      time.Now(),
+		TxID:            req.TxID,
+		ReservationID:   resID,
+		SegmentIndex:    segIdx,
+		RideID:          rideID,
+		SegmentID:       segmentID,
+		PassengerID:     paxID,
+		PassengerName:   paxName,
+		PassengerEmail:  paxEmail,
+		PassengerWallet: paxWallet,
+		CompanyID:       companyID,
+		CreatedAt:       time.Now(),
 	})
 }
 

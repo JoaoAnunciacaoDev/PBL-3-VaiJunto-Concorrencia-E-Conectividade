@@ -92,7 +92,15 @@ func finishRide(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) boo
 	}
 
 	selected := inProgress[choice-1]
-	payload, _ := json.Marshal(protocol.FinishRideRequest{RideID: selected.ID})
+	signedTxs, err := signCompleteSegmentTxs(tcpClient, selected.ID, uuid.Nil)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar conclusão na blockchain: %v\n", err)
+		return true
+	}
+	payload, _ := json.Marshal(protocol.FinishRideRequest{
+		RideID:    selected.ID,
+		SignedTxs: signedTxs,
+	})
 
 	resp, err := tcpClient.Send(protocol.Request{
 		Action:  protocol.ActionFinishRide,
@@ -163,9 +171,16 @@ func finishSegment(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) 
 	}
 	selectedSeg := pendingSegments[segChoice-1]
 
+	signedTxs, err := signCompleteSegmentTxs(tcpClient, selectedRide.ID, selectedSeg.ID)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar conclusão do trecho na blockchain: %v\n", err)
+		return true
+	}
+
 	payload, _ := json.Marshal(protocol.FinishSegmentRequest{
 		RideID:    selectedRide.ID,
 		SegmentID: selectedSeg.ID,
+		SignedTxs: signedTxs,
 	})
 
 	resp, err := tcpClient.Send(protocol.Request{
@@ -243,10 +258,18 @@ func reportNoShow(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) b
 		return true
 	}
 
+	signedTx, err := signReportNoShowTx(tcpClient, selectedPax.ReservationID, selectedPax.SegmentIndex, comment)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar no-show na blockchain: %v\n", err)
+		return true
+	}
+
 	payload, _ := json.Marshal(protocol.ReportNoShowRequest{
-		RideID:      selectedRide.ID,
-		PassengerID: selectedPax.ID,
-		Comment:     comment,
+		RideID:        selectedRide.ID,
+		ReservationID: selectedPax.ReservationID,
+		PassengerID:   selectedPax.ID,
+		Comment:       comment,
+		SignedTx:      signedTx,
 	})
 
 	resp, err := tcpClient.Send(protocol.Request{
@@ -329,11 +352,19 @@ func ratePassenger(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) 
 		return true
 	}
 
+	signedTx, err := signRatePassengerTx(tcpClient, selectedPax.ReservationID, selectedPax.SegmentIndex, score, comment)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar avaliação na blockchain: %v\n", err)
+		return true
+	}
+
 	payload, _ := json.Marshal(protocol.RatePassengerRequest{
-		RideID:      selectedRide.ID,
-		PassengerID: selectedPax.ID,
-		Score:       score,
-		Comment:     comment,
+		RideID:        selectedRide.ID,
+		ReservationID: selectedPax.ReservationID,
+		PassengerID:   selectedPax.ID,
+		Score:         score,
+		Comment:       comment,
+		SignedTx:      signedTx,
 	})
 
 	resp, err := tcpClient.Send(protocol.Request{
@@ -385,6 +416,7 @@ func rateDriver(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) boo
 	}
 
 	selectedSeg := selectedRes.Segments[0]
+	selectedSegIdx := 0
 	if len(selectedRes.Segments) > 1 {
 		fmt.Fprintln(output, "\nTrechos da reserva:")
 		for index, seg := range selectedRes.Segments {
@@ -399,7 +431,8 @@ func rateDriver(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) boo
 		if !ok || segChoice == 0 {
 			return true
 		}
-		selectedSeg = selectedRes.Segments[segChoice-1]
+		selectedSegIdx = segChoice - 1
+		selectedSeg = selectedRes.Segments[selectedSegIdx]
 	}
 
 	score, ok := chooseNumber(input, output, "Nota de 1 a 5 para a viagem: ", 5)
@@ -412,6 +445,12 @@ func rateDriver(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) boo
 		return true
 	}
 
+	signedTx, err := signRateDriverTx(tcpClient, selectedRes.ID, selectedSegIdx, score, comment)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar avaliação na blockchain: %v\n", err)
+		return true
+	}
+
 	payload, _ := json.Marshal(protocol.RateDriverRequest{
 		ReservationID: selectedRes.ID,
 		RideID:        selectedSeg.RideID,
@@ -419,6 +458,7 @@ func rateDriver(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) boo
 		DriverID:      selectedSeg.DriverID,
 		Score:         score,
 		Comment:       comment,
+		SignedTx:      signedTx,
 	})
 
 	resp, err := tcpClient.Send(protocol.Request{
@@ -465,6 +505,7 @@ func filePassengerComplaint(tcpClient *TCPClient, input *bufio.Reader, output io
 	selectedRes := confirmed[choice-1]
 
 	selectedSeg := selectedRes.Segments[0]
+	selectedSegIdx := 0
 	if len(selectedRes.Segments) > 1 {
 		fmt.Fprintln(output, "\nTrechos da reserva:")
 		for index, seg := range selectedRes.Segments {
@@ -475,11 +516,18 @@ func filePassengerComplaint(tcpClient *TCPClient, input *bufio.Reader, output io
 		if !ok || segChoice == 0 {
 			return true
 		}
-		selectedSeg = selectedRes.Segments[segChoice-1]
+		selectedSegIdx = segChoice - 1
+		selectedSeg = selectedRes.Segments[selectedSegIdx]
 	}
 
 	comment, err := readLine(input, output, "Descreva o motivo da denúncia: ")
 	if err != nil {
+		return true
+	}
+
+	signedTx, err := signFileComplaintTx(tcpClient, selectedRes.ID, selectedSegIdx, selectedSeg.DriverWallet, comment)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar denúncia na blockchain: %v\n", err)
 		return true
 	}
 
@@ -488,6 +536,7 @@ func filePassengerComplaint(tcpClient *TCPClient, input *bufio.Reader, output io
 		RideID:        selectedSeg.RideID,
 		TargetID:      selectedSeg.DriverID,
 		Comment:       comment,
+		SignedTx:      signedTx,
 	})
 
 	resp, err := tcpClient.Send(protocol.Request{
@@ -558,10 +607,18 @@ func fileDriverComplaint(tcpClient *TCPClient, input *bufio.Reader, output io.Wr
 		return true
 	}
 
+	signedTx, err := signFileComplaintTx(tcpClient, selectedPax.ReservationID, selectedPax.SegmentIndex, selectedPax.WalletAddress, comment)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar denúncia na blockchain: %v\n", err)
+		return true
+	}
+
 	payload, _ := json.Marshal(protocol.FileComplaintRequest{
-		RideID:   selectedRide.ID,
-		TargetID: selectedPax.ID,
-		Comment:  comment,
+		ReservationID: selectedPax.ReservationID,
+		RideID:        selectedRide.ID,
+		TargetID:      selectedPax.ID,
+		Comment:       comment,
+		SignedTx:      signedTx,
 	})
 
 	resp, err := tcpClient.Send(protocol.Request{
@@ -593,6 +650,8 @@ func viewReputation(tcpClient *TCPClient, input *bufio.Reader, output io.Writer)
 			return true
 		}
 		req.UserID = parsed
+	} else if tcpClient.Wallet != nil {
+		req.WalletAddress = tcpClient.Wallet.Address.Hex()
 	}
 
 	payload, _ := json.Marshal(req)
@@ -666,10 +725,14 @@ func hasAnyCompletedSegment(ride models.Ride) bool {
 }
 
 func formatPassengerLabel(p protocol.UserResponse) string {
+	label := fmt.Sprintf("%s (%s)", p.Name, p.Email)
 	if p.CompanyID != "" {
-		return fmt.Sprintf("%s (%s) [%s]", p.Name, p.Email, p.CompanyID)
+		label += fmt.Sprintf(" [%s]", p.CompanyID)
 	}
-	return fmt.Sprintf("%s (%s)", p.Name, p.Email)
+	if p.NoShow {
+		label += " [NO-SHOW]"
+	}
+	return label
 }
 
 func uniquePassengersFromResponse(paxResp *protocol.RidePassengersResponse) []protocol.UserResponse {

@@ -15,11 +15,12 @@ import (
 )
 
 type itineraryEdge struct {
-	companyID  string
-	rideID     uuid.UUID
-	driverID   uuid.UUID
-	driverName string
-	stage      models.Stage
+	companyID    string
+	rideID       uuid.UUID
+	driverID     uuid.UUID
+	driverName   string
+	driverWallet string
+	stage        models.Stage
 }
 
 type RideSource struct {
@@ -50,9 +51,14 @@ func (s *Server) handleSearchItineraries(payload json.RawMessage, session *Sessi
 	localRides, err := s.repository.GetActiveRidesByDate(dto.Date)
 	if err == nil {
 		for _, ride := range localRides {
-			if ride.DriverName == "" {
+			if ride.DriverName == "" || ride.DriverWallet == "" {
 				if d, dErr := s.repository.GetUserByID(ride.DriverID); dErr == nil {
-					ride.DriverName = d.Name
+					if ride.DriverName == "" {
+						ride.DriverName = d.Name
+					}
+					if ride.DriverWallet == "" {
+						ride.DriverWallet = d.WalletAddress
+					}
 				}
 			}
 			if ride.CompanyID == "" {
@@ -94,18 +100,23 @@ func (s *Server) handleSearchItineraries(payload json.RawMessage, session *Sessi
 	repCache := make(map[uuid.UUID]*models.UserReputation)
 	for i := range itineraries {
 		for j := range itineraries[i].Segments {
-			driverID := itineraries[i].Segments[j].DriverID
-			if driverID == uuid.Nil {
+			seg := &itineraries[i].Segments[j]
+			driverID := seg.DriverID
+			if driverID == uuid.Nil && seg.DriverWallet == "" {
 				continue
 			}
 			rep, cached := repCache[driverID]
 			if !cached {
-				rep, _ = s.getAggregatedReputation(driverID)
+				if s.chain != nil && seg.DriverWallet != "" {
+					rep, _ = s.getOnChainReputation(seg.DriverWallet, driverID, seg.DriverName)
+				} else {
+					rep, _ = s.getAggregatedReputation(driverID)
+				}
 				repCache[driverID] = rep
 			}
 			if rep != nil {
-				itineraries[i].Segments[j].DriverRating = rep.AverageScore
-				itineraries[i].Segments[j].DriverRatingCount = rep.TotalRatings
+				seg.DriverRating = rep.AverageScore
+				seg.DriverRatingCount = rep.TotalRatings
 			}
 		}
 	}
@@ -173,11 +184,12 @@ func searchItinerariesFromSources(sources []RideSource, origin, destination enum
 		for _, stage := range src.Ride.Segments {
 			if stage.AvailableSeats > 0 && stage.GetStatus() != models.StageStatusCompleted {
 				edgesByOrigin[stage.Origin] = append(edgesByOrigin[stage.Origin], itineraryEdge{
-					companyID:  src.CompanyID,
-					rideID:     src.Ride.ID,
-					driverID:   src.Ride.DriverID,
-					driverName: src.Ride.DriverName,
-					stage:      stage,
+					companyID:    src.CompanyID,
+					rideID:       src.Ride.ID,
+					driverID:     src.Ride.DriverID,
+					driverName:   src.Ride.DriverName,
+					driverWallet: src.Ride.DriverWallet,
+					stage:        stage,
 				})
 			}
 		}
@@ -245,6 +257,7 @@ func itineraryFromPath(path []itineraryEdge) protocol.ItineraryResponse {
 			CompanyID:      edge.companyID,
 			DriverID:       edge.driverID,
 			DriverName:     edge.driverName,
+			DriverWallet:   edge.driverWallet,
 			Origin:         edge.stage.Origin,
 			Destination:    edge.stage.Destination,
 			DepartureAt:    edge.stage.DepartureAt,

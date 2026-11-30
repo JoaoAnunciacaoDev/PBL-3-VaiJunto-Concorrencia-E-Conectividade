@@ -6,18 +6,22 @@ import (
 	"net"
 	"time"
 
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
 )
 
 const (
 	connectTimeout = 5 * time.Second
-	requestTimeout = 10 * time.Second
+	requestTimeout = 30 * time.Second
 )
 
 type TCPClient struct {
-	conn    net.Conn
-	encoder *json.Encoder
-	decoder *json.Decoder
+	conn       net.Conn
+	encoder    *json.Encoder
+	decoder    *json.Decoder
+	WalletsDir string
+	Wallet     *chain.Wallet
+	User       protocol.UserResponse
 }
 
 func Dial(address string) (*TCPClient, error) {

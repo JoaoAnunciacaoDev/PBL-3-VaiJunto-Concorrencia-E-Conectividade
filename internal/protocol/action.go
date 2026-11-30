@@ -30,4 +30,7 @@ const (
 	ActionRatePassenger     Action = "rate_passenger"
 	ActionFileComplaint     Action = "file_complaint"
 	ActionGetUserReputation Action = "get_user_reputation"
+
+	ActionGetChainInfo   Action = "get_chain_info"
+	ActionSubmitSignedTx Action = "submit_signed_tx"
 )

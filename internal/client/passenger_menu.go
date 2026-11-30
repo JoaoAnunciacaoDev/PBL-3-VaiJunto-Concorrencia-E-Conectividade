@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const searchDateLayout = "02/01/2006"
@@ -201,7 +203,18 @@ func confirmItinerary(tcpClient *TCPClient, input *bufio.Reader, output io.Write
 		})
 	}
 
-	payload, err := json.Marshal(protocol.ConfirmReservationRequest{Segments: segments})
+	reservationID := uuid.New()
+	signedTx, err := signCreateItineraryTx(tcpClient, reservationID, itinerary)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar transação de escrow na blockchain: %v\n", err)
+		return true
+	}
+
+	payload, err := json.Marshal(protocol.ConfirmReservationRequest{
+		ReservationID: reservationID,
+		Segments:      segments,
+		SignedTx:      signedTx,
+	})
 	if err != nil {
 		return true
 	}
@@ -306,7 +319,17 @@ func cancelReservation(tcpClient *TCPClient, input *bufio.Reader, output io.Writ
 		return true
 	}
 
-	payload, err := json.Marshal(protocol.CancelReservationRequest{ReservationID: reservations[choice-1].ID})
+	resID := reservations[choice-1].ID
+	signedTx, err := signCancelReservationTx(tcpClient, resID)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar cancelamento na blockchain: %v\n", err)
+		return true
+	}
+
+	payload, err := json.Marshal(protocol.CancelReservationRequest{
+		ReservationID: resID,
+		SignedTx:      signedTx,
+	})
 	if err != nil {
 		return true
 	}

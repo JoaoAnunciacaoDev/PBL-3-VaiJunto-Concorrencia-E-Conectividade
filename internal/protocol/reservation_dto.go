@@ -18,12 +18,13 @@ type ReservationResponse struct {
 }
 
 type ReservationStageResponse struct {
-	RideID      uuid.UUID          `json:"ride_id"`
-	SegmentID   uuid.UUID          `json:"segment_id"`
-	CompanyID   string             `json:"company_id,omitempty"`
-	DriverID    uuid.UUID          `json:"driver_id,omitempty"`
-	DriverName  string             `json:"driver_name,omitempty"`
-	Status      models.StageStatus `json:"status,omitempty"`
+	RideID       uuid.UUID          `json:"ride_id"`
+	SegmentID    uuid.UUID          `json:"segment_id"`
+	CompanyID    string             `json:"company_id,omitempty"`
+	DriverID     uuid.UUID          `json:"driver_id,omitempty"`
+	DriverName   string             `json:"driver_name,omitempty"`
+	DriverWallet string             `json:"driver_wallet,omitempty"`
+	Status       models.StageStatus `json:"status,omitempty"`
 	Origin      enum.City          `json:"origin"`
 	Destination enum.City          `json:"destination"`
 	DepartureAt time.Time          `json:"departure_at"`

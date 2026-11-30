@@ -301,7 +301,16 @@ func cancelRide(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) boo
 		return true
 	}
 
-	payload, err := json.Marshal(protocol.CancelRideRequest{RideID: ride.ID})
+	signedTxs, err := signCancelRideTxs(tcpClient, ride.ID)
+	if err != nil {
+		fmt.Fprintf(output, "Erro ao assinar cancelamento na blockchain: %v\n", err)
+		return true
+	}
+
+	payload, err := json.Marshal(protocol.CancelRideRequest{
+		RideID:    ride.ID,
+		SignedTxs: signedTxs,
+	})
 	if err != nil {
 		fmt.Fprintln(output, "Não foi possível preparar o cancelamento.")
 		return true

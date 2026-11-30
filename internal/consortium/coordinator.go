@@ -71,21 +71,24 @@ type prepareResult struct {
 // PassengerBookingInfo carrega a identificação da reserva e do passageiro que origina o 2PC,
 // permitindo que empresas participantes registrem quem reservou seus trechos.
 type PassengerBookingInfo struct {
-	ReservationID  uuid.UUID
-	PassengerID    uuid.UUID
-	PassengerName  string
-	PassengerEmail string
+	ReservationID   uuid.UUID
+	PassengerID     uuid.UUID
+	PassengerName   string
+	PassengerEmail  string
+	PassengerWallet string
 }
 
 // ConfirmItinerary executa o Two-Phase Commit atômico para reservar todos os trechos do itinerário.
-// Ou todos os assentos são garantidos e confirmados, ou nenhum assento é reservado.
 func (c *Coordinator) ConfirmItinerary(passengerID uuid.UUID, segments []models.ReservedSegment) error {
-	return c.ConfirmItineraryWithPassenger(PassengerBookingInfo{PassengerID: passengerID}, segments)
+	return c.ConfirmItineraryWithHook(PassengerBookingInfo{PassengerID: passengerID}, segments, nil)
 }
 
-// ConfirmItineraryWithPassenger executa o Two-Phase Commit propagando os dados do passageiro
-// e da reserva para que os nós participantes registrem o vínculo do passageiro no trecho.
 func (c *Coordinator) ConfirmItineraryWithPassenger(info PassengerBookingInfo, segments []models.ReservedSegment) error {
+	return c.ConfirmItineraryWithHook(info, segments, nil)
+}
+
+// ConfirmItineraryWithHook executa o 2PC e aciona beforeCommit (ex.: liquidação on-chain) entre PREPARE e COMMIT.
+func (c *Coordinator) ConfirmItineraryWithHook(info PassengerBookingInfo, segments []models.ReservedSegment, beforeCommit func() error) error {
 	if len(segments) == 0 {
 		return errors.New("itinerário sem trechos")
 	}
@@ -95,30 +98,31 @@ func (c *Coordinator) ConfirmItineraryWithPassenger(info PassengerBookingInfo, s
 
 	segmentIDStrings := make([]string, 0, len(segments))
 	walSegments := make([]WALSegment, 0, len(segments))
-	for _, s := range segments {
+	for i, s := range segments {
 		segmentIDStrings = append(segmentIDStrings, s.SegmentID.String())
 		walSegments = append(walSegments, WALSegment{
-			SegmentID: s.SegmentID,
-			RideID:    s.RideID,
-			CompanyID: s.CompanyID,
+			SegmentID:    s.SegmentID,
+			RideID:       s.RideID,
+			CompanyID:    s.CompanyID,
+			SegmentIndex: i,
 		})
 	}
 
 	log.Printf("[coordinator] iniciando 2PC tx_id=%s trechos=%d lamport=%d", txID, len(segments), lamport)
 
-	// Anota o início da transação no WAL com metadados completos dos trechos
 	if err := c.wal.Append(WALEntry{
-		TxID:           txID,
-		Role:           "coordinator",
-		Status:         TxPrepared,
-		CoordinatorID:  c.companyID,
-		SegmentIDs:     segmentIDStrings,
-		Segments:       walSegments,
-		ReservationID:  info.ReservationID,
-		PassengerID:    info.PassengerID,
-		PassengerName:  info.PassengerName,
-		PassengerEmail: info.PassengerEmail,
-		UpdatedAt:      time.Now(),
+		TxID:            txID,
+		Role:            "coordinator",
+		Status:          TxPrepared,
+		CoordinatorID:   c.companyID,
+		SegmentIDs:      segmentIDStrings,
+		Segments:        walSegments,
+		ReservationID:   info.ReservationID,
+		PassengerID:     info.PassengerID,
+		PassengerName:   info.PassengerName,
+		PassengerEmail:  info.PassengerEmail,
+		PassengerWallet: info.PassengerWallet,
+		UpdatedAt:       time.Now(),
 	}); err != nil {
 		return fmt.Errorf("falha ao persistir início da transação no WAL: %w", err)
 	}
@@ -127,13 +131,13 @@ func (c *Coordinator) ConfirmItineraryWithPassenger(info PassengerBookingInfo, s
 	var preparedSegments []models.ReservedSegment
 	var prepareError error
 
-	for _, segment := range segments {
+	for idx, segment := range segments {
 		log.Printf(
 			"[2pc] tx_id=%s role=coordinator stage=PREPARE_SEND participant=%s segment_id=%s",
 			txID, segment.CompanyID, segment.SegmentID,
 		)
 
-		res := c.prepareSegment(txID, lamport, info, segment)
+		res := c.prepareSegment(txID, lamport, info, idx, segment)
 
 		if !res.ok {
 			log.Printf(
@@ -156,47 +160,65 @@ func (c *Coordinator) ConfirmItineraryWithPassenger(info PassengerBookingInfo, s
 		preparedSegments = append(preparedSegments, segment)
 	}
 
-	// Se qualquer trecho falhar no PREPARE: aborta imediatamente todos os que aceitaram
 	if prepareError != nil {
 		log.Printf("[coordinator] falha no PREPARE da tx_id=%s: %v. Abortando trechos preparados...", txID, prepareError)
 		c.abortPreparedSegments(txID, preparedSegments)
 
-		if err := c.wal.Append(WALEntry{
-			TxID:           txID,
-			Role:           "coordinator",
-			Status:         TxAborted,
-			CoordinatorID:  c.companyID,
-			SegmentIDs:     segmentIDStrings,
-			Segments:       walSegments,
-			ReservationID:  info.ReservationID,
-			PassengerID:    info.PassengerID,
-			PassengerName:  info.PassengerName,
-			PassengerEmail: info.PassengerEmail,
-			UpdatedAt:      time.Now(),
-		}); err != nil {
-			log.Printf("[coordinator] erro ao persistir ABORTED no WAL tx_id=%s: %v", txID, err)
-		}
+		_ = c.wal.Append(WALEntry{
+			TxID:            txID,
+			Role:            "coordinator",
+			Status:          TxAborted,
+			CoordinatorID:   c.companyID,
+			SegmentIDs:      segmentIDStrings,
+			Segments:        walSegments,
+			ReservationID:   info.ReservationID,
+			PassengerID:     info.PassengerID,
+			PassengerName:   info.PassengerName,
+			PassengerEmail:  info.PassengerEmail,
+			PassengerWallet: info.PassengerWallet,
+			UpdatedAt:       time.Now(),
+		})
 
 		return prepareError
 	}
 
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			log.Printf("[coordinator] hook pré-commit falhou para tx_id=%s: %v. Abortando trechos preparados...", txID, err)
+			c.abortPreparedSegments(txID, preparedSegments)
+			_ = c.wal.Append(WALEntry{
+				TxID:            txID,
+				Role:            "coordinator",
+				Status:          TxAborted,
+				CoordinatorID:   c.companyID,
+				SegmentIDs:      segmentIDStrings,
+				Segments:        walSegments,
+				ReservationID:   info.ReservationID,
+				PassengerID:     info.PassengerID,
+				PassengerName:   info.PassengerName,
+				PassengerEmail:  info.PassengerEmail,
+				PassengerWallet: info.PassengerWallet,
+				UpdatedAt:       time.Now(),
+			})
+			return err
+		}
+	}
+
 	// DECISÃO DE COMMIT (Ponto de Não-Retorno)
-	// O coordenador grava a decisão COMMIT de forma persistente no WAL com metadados completos
-	// antes de enviar qualquer mensagem de confirmação para os participantes.
 	if err := c.wal.Append(WALEntry{
-		TxID:           txID,
-		Role:           "coordinator",
-		Status:         TxCommitted,
-		CoordinatorID:  c.companyID,
-		SegmentIDs:     segmentIDStrings,
-		Segments:       walSegments,
-		ReservationID:  info.ReservationID,
-		PassengerID:    info.PassengerID,
-		PassengerName:  info.PassengerName,
-		PassengerEmail: info.PassengerEmail,
-		UpdatedAt:      time.Now(),
+		TxID:            txID,
+		Role:            "coordinator",
+		Status:          TxCommitted,
+		CoordinatorID:   c.companyID,
+		SegmentIDs:      segmentIDStrings,
+		Segments:        walSegments,
+		ReservationID:   info.ReservationID,
+		PassengerID:     info.PassengerID,
+		PassengerName:   info.PassengerName,
+		PassengerEmail:  info.PassengerEmail,
+		PassengerWallet: info.PassengerWallet,
+		UpdatedAt:       time.Now(),
 	}); err != nil {
-		// Falha de disco catastrófica antes de decidir commit: aborta
 		c.abortPreparedSegments(txID, preparedSegments)
 		return fmt.Errorf("falha ao persistir decisão de commit no WAL: %w", err)
 	}
@@ -205,13 +227,13 @@ func (c *Coordinator) ConfirmItineraryWithPassenger(info PassengerBookingInfo, s
 
 	// FASE 2: COMMIT
 	var commitErr error
-	for _, segment := range segments {
+	for idx, segment := range segments {
 		log.Printf(
 			"[2pc] tx_id=%s role=coordinator stage=COMMIT_SEND participant=%s segment_id=%s",
 			txID, segment.CompanyID, segment.SegmentID,
 		)
 
-		if err := c.commitSegment(txID, info, segment); err != nil {
+		if err := c.commitSegment(txID, info, idx, segment); err != nil {
 			log.Printf(
 				"[2pc] tx_id=%s role=coordinator stage=COMMIT_RESULT participant=%s result=ERROR error=%v",
 				txID, segment.CompanyID, err,
@@ -235,7 +257,7 @@ func (c *Coordinator) ConfirmItineraryWithPassenger(info PassengerBookingInfo, s
 	return nil
 }
 
-func (c *Coordinator) prepareSegment(txID string, lamport uint64, info PassengerBookingInfo, segment models.ReservedSegment) prepareResult {
+func (c *Coordinator) prepareSegment(txID string, lamport uint64, info PassengerBookingInfo, segmentIndex int, segment models.ReservedSegment) prepareResult {
 	if segment.CompanyID == c.companyID {
 		// Trecho sob responsabilidade desta própria empresa
 		ride, err := c.repo.GetRideByID(segment.RideID)
@@ -289,6 +311,7 @@ func (c *Coordinator) prepareSegment(txID string, lamport uint64, info Passenger
 		"lamport_clock":          lamport,
 		"passenger_id":           info.PassengerID,
 		"ride_id":                segment.RideID,
+		"segment_index":          segmentIndex,
 	}
 	if info.ReservationID != uuid.Nil {
 		bodyPayload["reservation_id"] = info.ReservationID
@@ -298,6 +321,9 @@ func (c *Coordinator) prepareSegment(txID string, lamport uint64, info Passenger
 	}
 	if info.PassengerEmail != "" {
 		bodyPayload["passenger_email"] = info.PassengerEmail
+	}
+	if info.PassengerWallet != "" {
+		bodyPayload["passenger_wallet"] = info.PassengerWallet
 	}
 	reqBody, _ := json.Marshal(bodyPayload)
 
@@ -375,7 +401,7 @@ func (c *Coordinator) abortPreparedSegments(txID string, segments []models.Reser
 	}
 }
 
-func (c *Coordinator) commitSegment(txID string, info PassengerBookingInfo, segment models.ReservedSegment) error {
+func (c *Coordinator) commitSegment(txID string, info PassengerBookingInfo, segmentIndex int, segment models.ReservedSegment) error {
 	if segment.CompanyID == c.companyID {
 		if err := c.repo.DecrementSeatIdempotent(segment.RideID, segment.SegmentID, txID); err != nil {
 			c.lockStore.Release(segment.SegmentID.String(), txID)
@@ -396,6 +422,7 @@ func (c *Coordinator) commitSegment(txID string, info PassengerBookingInfo, segm
 		"tx_id":                  txID,
 		"coordinator_company_id": c.companyID,
 		"ride_id":                segment.RideID,
+		"segment_index":          segmentIndex,
 	}
 	if info.ReservationID != uuid.Nil {
 		bodyPayload["reservation_id"] = info.ReservationID
@@ -408,6 +435,9 @@ func (c *Coordinator) commitSegment(txID string, info PassengerBookingInfo, segm
 	}
 	if info.PassengerEmail != "" {
 		bodyPayload["passenger_email"] = info.PassengerEmail
+	}
+	if info.PassengerWallet != "" {
+		bodyPayload["passenger_wallet"] = info.PassengerWallet
 	}
 	reqBody, _ := json.Marshal(bodyPayload)
 
@@ -478,6 +508,7 @@ func (c *Coordinator) RecoverPendingCommits() {
 							"tx_id":                  entry.TxID,
 							"coordinator_company_id": c.companyID,
 							"ride_id":                seg.RideID,
+							"segment_index":          seg.SegmentIndex,
 						}
 						if entry.ReservationID != uuid.Nil {
 							bodyPayload["reservation_id"] = entry.ReservationID
@@ -490,6 +521,9 @@ func (c *Coordinator) RecoverPendingCommits() {
 						}
 						if entry.PassengerEmail != "" {
 							bodyPayload["passenger_email"] = entry.PassengerEmail
+						}
+						if entry.PassengerWallet != "" {
+							bodyPayload["passenger_wallet"] = entry.PassengerWallet
 						}
 						reqBody, _ := json.Marshal(bodyPayload)
 						req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(reqBody))

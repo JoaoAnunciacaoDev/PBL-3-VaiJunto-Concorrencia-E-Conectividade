@@ -22,6 +22,9 @@ type UserResponse struct {
 	CompanyID     string          `json:"company_id,omitempty"`
 	WalletAddress string          `json:"wallet_address,omitempty"`
 	IdentityHash  string          `json:"identity_hash,omitempty"`
+	ReservationID uuid.UUID       `json:"reservation_id,omitempty"`
+	SegmentIndex  int             `json:"segment_index,omitempty"`
+	NoShow        bool            `json:"no_show,omitempty"`
 }
 
 type DriverResponse struct {

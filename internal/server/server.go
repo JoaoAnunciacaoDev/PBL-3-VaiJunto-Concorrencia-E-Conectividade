@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/consortium"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/httpapi"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
@@ -26,13 +27,15 @@ const (
 )
 
 type ServerConfig struct {
-	CompanyID   string
-	TCPAddr     string
-	HTTPAddr    string
-	UsersPath   string
-	Peers       []consortium.Peer
-	LockTTL     time.Duration
-	HTTPTimeout time.Duration
+	CompanyID     string
+	TCPAddr       string
+	HTTPAddr      string
+	UsersPath     string
+	Peers         []consortium.Peer
+	LockTTL       time.Duration
+	HTTPTimeout   time.Duration
+	ChainRPC      string
+	ContractsPath string
 }
 
 type Server struct {
@@ -47,6 +50,7 @@ type Server struct {
 	coordinator *consortium.Coordinator
 	httpServer  *httpapi.HTTPServer
 	httpClient  *http.Client
+	chain       *chain.Client
 
 	listener      net.Listener
 	listenerMu    sync.Mutex
@@ -122,6 +126,22 @@ func NewServerWithConfig(cfg ServerConfig) (*Server, error) {
 		)
 	}
 
+	var chainClient *chain.Client
+	if cfg.ChainRPC != "" && cfg.ContractsPath != "" {
+		addrs, cErr := chain.LoadAddresses(cfg.ContractsPath)
+		if cErr != nil {
+			_ = wal.Close()
+			return nil, fmt.Errorf("carregar endereços dos contratos: %w", cErr)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		chainClient, cErr = chain.Dial(ctx, cfg.ChainRPC, addrs)
+		cancel()
+		if cErr != nil {
+			_ = wal.Close()
+			return nil, fmt.Errorf("conectar ao nó blockchain: %w", cErr)
+		}
+	}
+
 	srv := &Server{
 		companyID:       cfg.CompanyID,
 		addr:            cfg.TCPAddr,
@@ -134,6 +154,7 @@ func NewServerWithConfig(cfg ServerConfig) (*Server, error) {
 		coordinator:     coordinator,
 		httpServer:      httpServer,
 		httpClient:      &http.Client{Timeout: httpTimeout},
+		chain:           chainClient,
 		readIdleTimeout: defaultReadIdleTimeout,
 		writeTimeout:    defaultWriteTimeout,
 		maxRequestSize:  protocol.MaxRequestSize,
@@ -284,6 +305,9 @@ func (s *Server) Close() error {
 	if s.wal != nil {
 		_ = s.wal.Close()
 	}
+	if s.chain != nil {
+		s.chain.Close()
+	}
 	if s.httpServer != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -412,6 +436,12 @@ func (s *Server) processRequest(request protocol.Request, session *Session) prot
 
 	case protocol.ActionGetUserReputation:
 		return s.handleGetUserReputation(request.Payload, session)
+
+	case protocol.ActionGetChainInfo:
+		return s.handleGetChainInfo(request.Payload, session)
+
+	case protocol.ActionSubmitSignedTx:
+		return s.handleSubmitSignedTx(request.Payload, session)
 
 	default:
 		return protocol.Response{Success: "error", Message: "Ação desconhecida"}

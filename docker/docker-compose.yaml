@@ -107,6 +107,30 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  deploy-contracts:
+    image: vaijunto:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: [
+      "/app/bin/deploy-contracts",
+      "-rpc", "http://besu-a:8545",
+      "-key-file", "/config/key",
+      "-out", "/contracts/contracts.json"
+    ]
+    volumes:
+      - ../blockchain/nodes/node-a/key:/config/key:ro
+      - contracts-shared:/contracts
+    networks:
+      - vaijunto-net
+    depends_on:
+      besu-a:
+        condition: service_healthy
+      besu-b:
+        condition: service_healthy
+      besu-c:
+        condition: service_healthy
+
   empresa-a:
     image: vaijunto:local
     build:
@@ -118,15 +142,23 @@ services:
       "-company-id", "empresa-a",
       "-tcp-addr", ":8080",
       "-http-addr", ":8081",
-      "-peers", "empresa-b=http://empresa-b:8081,empresa-c=http://empresa-c:8081"
+      "-peers", "empresa-b=http://empresa-b:8081,empresa-c=http://empresa-c:8081",
+      "-chain-rpc", "${EMPRESA_A_CHAIN_RPC:-http://besu-a:8545}",
+      "-contracts-file", "/contracts/contracts.json"
     ]
     ports:
       - "8080:8080"   # Clientes TCP da Empresa A
       - "8081:8081"   # API REST inter-servidores Empresa A
     volumes:
       - empresa-a-storage:/app/storage
+      - contracts-shared:/contracts:ro
     networks:
       - vaijunto-net
+    depends_on:
+      besu-a:
+        condition: service_healthy
+      deploy-contracts:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/internal/v1/health || exit 1"]
       interval: 2s
@@ -143,15 +175,23 @@ services:
       "-company-id", "empresa-b",
       "-tcp-addr", ":8080",
       "-http-addr", ":8081",
-      "-peers", "empresa-a=http://empresa-a:8081,empresa-c=http://empresa-c:8081"
+      "-peers", "empresa-a=http://empresa-a:8081,empresa-c=http://empresa-c:8081",
+      "-chain-rpc", "${EMPRESA_B_CHAIN_RPC:-http://besu-b:8545}",
+      "-contracts-file", "/contracts/contracts.json"
     ]
     ports:
       - "8082:8080"   # Clientes TCP da Empresa B
       - "8083:8081"   # API REST inter-servidores Empresa B
     volumes:
       - empresa-b-storage:/app/storage
+      - contracts-shared:/contracts:ro
     networks:
       - vaijunto-net
+    depends_on:
+      besu-b:
+        condition: service_healthy
+      deploy-contracts:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/internal/v1/health || exit 1"]
       interval: 2s
@@ -168,15 +208,23 @@ services:
       "-company-id", "empresa-c",
       "-tcp-addr", ":8080",
       "-http-addr", ":8081",
-      "-peers", "empresa-a=http://empresa-a:8081,empresa-b=http://empresa-b:8081"
+      "-peers", "empresa-a=http://empresa-a:8081,empresa-b=http://empresa-b:8081",
+      "-chain-rpc", "${EMPRESA_C_CHAIN_RPC:-http://besu-c:8545}",
+      "-contracts-file", "/contracts/contracts.json"
     ]
     ports:
       - "8084:8080"   # Clientes TCP da Empresa C
       - "8085:8081"   # API REST inter-servidores Empresa C
     volumes:
       - empresa-c-storage:/app/storage
+      - contracts-shared:/contracts:ro
     networks:
       - vaijunto-net
+    depends_on:
+      besu-c:
+        condition: service_healthy
+      deploy-contracts:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/internal/v1/health || exit 1"]
       interval: 2s
@@ -208,11 +256,19 @@ services:
       dockerfile: docker/Dockerfile
     command: [
       "/app/bin/seed",
-      "-servers=empresa-a=empresa-a:8080,empresa-b=empresa-b:8080,empresa-c=empresa-c:8080"
+      "-servers=empresa-a=empresa-a:8080,empresa-b=empresa-b:8080,empresa-c=empresa-c:8080",
+      "-chain-rpc", "http://besu-a:8545",
+      "-contracts-file", "/contracts/contracts.json",
+      "-minter-key-file", "/config/key"
     ]
+    volumes:
+      - ../blockchain/nodes/node-a/key:/config/key:ro
+      - contracts-shared:/contracts:ro
     networks:
       - vaijunto-net
     depends_on:
+      deploy-contracts:
+        condition: service_completed_successfully
       empresa-a:
         condition: service_healthy
       empresa-b:
@@ -250,6 +306,7 @@ volumes:
   besu-a-data:
   besu-b-data:
   besu-c-data:
+  contracts-shared:
   empresa-a-storage:
   empresa-b-storage:
   empresa-c-storage:

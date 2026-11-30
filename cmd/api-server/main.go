@@ -17,6 +17,8 @@ func main() {
 	tcpAddrFlag := flag.String("tcp-addr", ":8080", "endereço para escuta TCP dos clientes")
 	httpAddrFlag := flag.String("http-addr", ":8081", "endereço para API REST inter-servidores")
 	peersFlag := flag.String("peers", "", "lista de servidores parceiros (ex: empresa-b=http://b:8081,empresa-c=http://c:8081)")
+	chainRPCFlag := flag.String("chain-rpc", os.Getenv("VAIJUNTO_CHAIN_RPC"), "URL JSON-RPC do nó Besu")
+	contractsFileFlag := flag.String("contracts-file", os.Getenv("VAIJUNTO_CONTRACTS_FILE"), "caminho do arquivo contracts.json")
 	flag.Parse()
 
 	dataDirectory, err := resolveDataDirectory(*dataDirectoryFlag)
@@ -35,11 +37,13 @@ func main() {
 	}
 
 	srv, err := server.NewServerWithConfig(server.ServerConfig{
-		CompanyID: *companyIDFlag,
-		TCPAddr:   *tcpAddrFlag,
-		HTTPAddr:  *httpAddrFlag,
-		UsersPath: filepath.Join(dataDirectory, "users.json"),
-		Peers:     peers,
+		CompanyID:     *companyIDFlag,
+		TCPAddr:       *tcpAddrFlag,
+		HTTPAddr:      *httpAddrFlag,
+		UsersPath:     filepath.Join(dataDirectory, "users.json"),
+		Peers:         peers,
+		ChainRPC:      *chainRPCFlag,
+		ContractsPath: *contractsFileFlag,
 	})
 
 	if err != nil {

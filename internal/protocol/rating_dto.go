@@ -11,6 +11,7 @@ type RateDriverRequest struct {
 	DriverID      uuid.UUID `json:"driver_id"`
 	Score         int       `json:"score"`
 	Comment       string    `json:"comment"`
+	SignedTx      string    `json:"signed_tx,omitempty"`
 }
 
 type RatePassengerRequest struct {
@@ -19,6 +20,7 @@ type RatePassengerRequest struct {
 	PassengerID   uuid.UUID `json:"passenger_id"`
 	Score         int       `json:"score"`
 	Comment       string    `json:"comment"`
+	SignedTx      string    `json:"signed_tx,omitempty"`
 }
 
 type FileComplaintRequest struct {
@@ -26,8 +28,10 @@ type FileComplaintRequest struct {
 	ReservationID uuid.UUID `json:"reservation_id,omitempty"`
 	TargetID      uuid.UUID `json:"target_id,omitempty"`
 	Comment       string    `json:"comment"`
+	SignedTx      string    `json:"signed_tx,omitempty"`
 }
 
 type GetUserReputationRequest struct {
-	UserID uuid.UUID `json:"user_id"`
+	UserID        uuid.UUID `json:"user_id"`
+	WalletAddress string    `json:"wallet_address,omitempty"`
 }

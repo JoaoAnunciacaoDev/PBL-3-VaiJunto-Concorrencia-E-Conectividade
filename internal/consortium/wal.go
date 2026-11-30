@@ -25,24 +25,27 @@ const (
 
 // WALSegment armazena os metadados completos de cada trecho para recuperação precisa e idempotente.
 type WALSegment struct {
-	SegmentID uuid.UUID `json:"segment_id"`
-	RideID    uuid.UUID `json:"ride_id"`
-	CompanyID string    `json:"company_id"`
+	SegmentID    uuid.UUID `json:"segment_id"`
+	RideID       uuid.UUID `json:"ride_id"`
+	CompanyID    string    `json:"company_id"`
+	SegmentIndex int       `json:"segment_index,omitempty"`
 }
 
 // WALEntry representa uma entrada gravada no log de transações.
 type WALEntry struct {
-	TxID           string       `json:"tx_id"`
-	Role           string       `json:"role"` // coordinator ou participant
-	Status         TxStatus     `json:"status"`
-	CoordinatorID  string       `json:"coordinator_id"`
-	SegmentIDs     []string     `json:"segment_ids,omitempty"`
-	Segments       []WALSegment `json:"segments,omitempty"`
-	ReservationID  uuid.UUID    `json:"reservation_id,omitempty"`
-	PassengerID    uuid.UUID    `json:"passenger_id,omitempty"`
-	PassengerName  string       `json:"passenger_name,omitempty"`
-	PassengerEmail string       `json:"passenger_email,omitempty"`
-	UpdatedAt      time.Time    `json:"updated_at"`
+	TxID            string       `json:"tx_id"`
+	Role            string       `json:"role"` // coordinator ou participant
+	Status          TxStatus     `json:"status"`
+	CoordinatorID   string       `json:"coordinator_id"`
+	SegmentIDs      []string     `json:"segment_ids,omitempty"`
+	Segments        []WALSegment `json:"segments,omitempty"`
+	ReservationID   uuid.UUID    `json:"reservation_id,omitempty"`
+	SegmentIndex    int          `json:"segment_index,omitempty"`
+	PassengerID     uuid.UUID    `json:"passenger_id,omitempty"`
+	PassengerName   string       `json:"passenger_name,omitempty"`
+	PassengerEmail  string       `json:"passenger_email,omitempty"`
+	PassengerWallet string       `json:"passenger_wallet,omitempty"`
+	UpdatedAt       time.Time    `json:"updated_at"`
 }
 
 // WAL implementa um Write-Ahead Log seguro e persistente.

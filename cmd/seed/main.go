@@ -1,18 +1,29 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"math/big"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/client"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/enum"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+)
+
+var (
+	seedChainClient *chain.Client
+	seedMinter      *chain.Wallet
+	seedChainSet    = make(map[string]bool)
 )
 
 const (
@@ -35,7 +46,32 @@ func main() {
 	address := flag.String("addr", "", "endereço do servidor TCP único (ex: localhost:8080)")
 	serversFlag := flag.String("servers", "", "lista de servidores das empresas (ex: empresa-a=localhost:8080,empresa-b=localhost:8082,empresa-c=localhost:8084)")
 	dateText := flag.String("date", "", "data das caronas (dd/mm/aaaa). Se vazio, popula automaticamente para HOJE e AMANHÃ")
+	chainRPCFlag := flag.String("chain-rpc", os.Getenv("VAIJUNTO_CHAIN_RPC"), "URL JSON-RPC do nó Besu")
+	contractsFileFlag := flag.String("contracts-file", os.Getenv("VAIJUNTO_CONTRACTS_FILE"), "caminho do arquivo contracts.json")
+	minterKeyFlag := flag.String("minter-key-file", os.Getenv("VAIJUNTO_MINTER_KEY_FILE"), "chave privada do minter de tokens VJT")
 	flag.Parse()
+
+	if *chainRPCFlag != "" && *contractsFileFlag != "" {
+		addrs, cErr := chain.LoadAddresses(*contractsFileFlag)
+		if cErr != nil {
+			log.Fatalf("Erro ao carregar contracts.json: %v", cErr)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cc, dErr := chain.Dial(ctx, *chainRPCFlag, addrs)
+		cancel()
+		if dErr != nil {
+			log.Fatalf("Erro ao conectar ao nó Besu no seed: %v", dErr)
+		}
+		seedChainClient = cc
+		defer cc.Close()
+		if *minterKeyFlag != "" {
+			w, wErr := chain.LoadWalletFromFile(*minterKeyFlag)
+			if wErr != nil {
+				log.Fatalf("Erro ao carregar chave do minter: %v", wErr)
+			}
+			seedMinter = w
+		}
+	}
 
 	var dates []time.Time
 	if *dateText != "" {
@@ -319,19 +355,73 @@ func registerUser(address string, user seedUser) error {
 	}
 	defer tcpClient.Close()
 
+	walletAddr := ""
+	idHashHex := ""
+	w, wErr := chain.DeterministicWallet(strings.ToLower(strings.TrimSpace(user.email)))
+	if wErr == nil {
+		walletAddr = w.Address.Hex()
+		idHashHex = fmt.Sprintf("0x%x", chain.IdentityHash(user.email))
+	}
+
 	response, err := send(tcpClient, protocol.ActionRegisterUser, protocol.CreateUserRequest{
-		Name: user.name, Email: user.email, Password: seedPassword, Role: user.role,
+		Name:          user.name,
+		Email:         user.email,
+		Password:      seedPassword,
+		Role:          user.role,
+		WalletAddress: walletAddr,
+		IdentityHash:  idHashHex,
 	})
 	if err != nil {
 		return fmt.Errorf("cadastrar %s: %w", user.email, err)
 	}
+	companyID := "empresa-a"
 	if response.Success == "success" {
-		fmt.Printf("  [+] Conta criada: %s\n", user.email)
-		return nil
+		var u protocol.UserResponse
+		if json.Unmarshal(response.Payload, &u) == nil && u.CompanyID != "" {
+			companyID = u.CompanyID
+		}
+		fmt.Printf("  [+] Conta criada: %s (carteira=%s)\n", user.email, walletAddr)
+	} else {
+		fmt.Printf("  [~] Conta mantida: %s (%s)\n", user.email, response.Message)
 	}
 
-	fmt.Printf("  [~] Conta mantida: %s (%s)\n", user.email, response.Message)
+	ensureUserOnChain(user, companyID, w)
 	return nil
+}
+
+func ensureUserOnChain(user seedUser, companyID string, w *chain.Wallet) {
+	if seedChainClient == nil || w == nil || seedChainSet[user.email] {
+		return
+	}
+	seedChainSet[user.email] = true
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	registered, err := seedChainClient.Identity.IsRegistered(&bind.CallOpts{Context: ctx}, w.Address)
+	if err == nil && !registered {
+		var roleCode uint8 = 1
+		if user.role == models.RoleDriver {
+			roleCode = 2
+		}
+		nonce, _ := seedChainClient.PendingNonce(ctx, w.Address)
+		if regTx, _, sErr := chain.SignRegisterIdentity(w, seedChainClient.Addresses.ChainID, nonce, seedChainClient.Addresses.IdentityAddr(), chain.IdentityHash(user.email), companyID, roleCode); sErr == nil {
+			_, _ = seedChainClient.SendRawTxAndWait(ctx, regTx)
+		}
+		maxApprove := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+		if appTx, _, sErr := chain.SignApproveToken(w, seedChainClient.Addresses.ChainID, nonce+1, seedChainClient.Addresses.TokenAddr(), seedChainClient.Addresses.EscrowAddr(), maxApprove); sErr == nil {
+			_, _ = seedChainClient.SendRawTxAndWait(ctx, appTx)
+		}
+	}
+
+	if user.role == models.RolePassenger && seedMinter != nil {
+		bal, bErr := seedChainClient.BalanceOf(ctx, w.Address)
+		if bErr == nil && bal.Sign() == 0 {
+			if _, mErr := seedChainClient.MintTokens(ctx, seedMinter, w.Address, big.NewInt(50000)); mErr == nil {
+				fmt.Printf("  [$] Mint inicial de 50000 VJT (R$ 500,00) para %s (%s)\n", user.email, w.Address.Hex())
+			}
+		}
+	}
 }
 
 func seedDriver(address string, driver seedUser, vehicle protocol.CreateVehicleRequest, ride protocol.CreateRideRequest) error {

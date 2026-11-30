@@ -23,7 +23,8 @@ type CreateStageRequest struct {
 }
 
 type CancelRideRequest struct {
-	RideID uuid.UUID `json:"ride_id"`
+	RideID    uuid.UUID `json:"ride_id"`
+	SignedTxs []string  `json:"signed_txs,omitempty"`
 }
 
 type StartRideRequest struct {
@@ -31,12 +32,14 @@ type StartRideRequest struct {
 }
 
 type FinishRideRequest struct {
-	RideID uuid.UUID `json:"ride_id"`
+	RideID    uuid.UUID `json:"ride_id"`
+	SignedTxs []string  `json:"signed_txs,omitempty"`
 }
 
 type FinishSegmentRequest struct {
 	RideID    uuid.UUID `json:"ride_id"`
 	SegmentID uuid.UUID `json:"segment_id"`
+	SignedTxs []string  `json:"signed_txs,omitempty"`
 }
 
 type ReportNoShowRequest struct {
@@ -44,6 +47,7 @@ type ReportNoShowRequest struct {
 	ReservationID uuid.UUID `json:"reservation_id"`
 	PassengerID   uuid.UUID `json:"passenger_id"`
 	Comment       string    `json:"comment"`
+	SignedTx      string    `json:"signed_tx,omitempty"`
 }
 
 type GetRidePassengersRequest struct {
@@ -85,6 +89,7 @@ type ItinerarySegmentResponse struct {
 	CompanyID         string    `json:"company_id"`
 	DriverID          uuid.UUID `json:"driver_id,omitempty"`
 	DriverName        string    `json:"driver_name,omitempty"`
+	DriverWallet      string    `json:"driver_wallet,omitempty"`
 	DriverRating      float64   `json:"driver_rating,omitempty"`
 	DriverRatingCount int       `json:"driver_rating_count,omitempty"`
 	Origin            enum.City `json:"origin"`
@@ -96,9 +101,12 @@ type ItinerarySegmentResponse struct {
 }
 
 type ConfirmReservationRequest struct {
-	Segments []models.ReservedSegment `json:"segments"`
+	ReservationID uuid.UUID                `json:"reservation_id,omitempty"`
+	Segments      []models.ReservedSegment `json:"segments"`
+	SignedTx      string                   `json:"signed_tx,omitempty"`
 }
 
 type CancelReservationRequest struct {
 	ReservationID uuid.UUID `json:"reservation_id"`
+	SignedTx      string    `json:"signed_tx,omitempty"`
 }

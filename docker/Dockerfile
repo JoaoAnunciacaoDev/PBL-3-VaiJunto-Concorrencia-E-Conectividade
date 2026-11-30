@@ -13,7 +13,8 @@ RUN mkdir -p /app/bin \
     && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/api-server ./cmd/api-server \
     && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/api-client ./cmd/api-client \
     && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/seed ./cmd/seed \
-    && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/simulator ./cmd/simulator
+    && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/simulator ./cmd/simulator \
+    && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/deploy-contracts ./cmd/deploy-contracts
 
 # --- Estágio final ---
 FROM alpine:latest

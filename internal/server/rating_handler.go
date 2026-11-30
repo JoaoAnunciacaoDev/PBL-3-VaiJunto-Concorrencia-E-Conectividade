@@ -2,16 +2,19 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/enum"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 )
 
@@ -81,6 +84,12 @@ func (s *Server) handleRateDriver(payload json.RawMessage, session *Session) pro
 		Score:         dto.Score,
 		Comment:       dto.Comment,
 		CreatedAt:     time.Now(),
+	}
+
+	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
+			return protocol.Response{Success: "error", Message: "Falha ao registrar avaliação na blockchain: " + err.Error()}
+		}
 	}
 
 	if err := s.repository.SaveRating(rating); err != nil {
@@ -158,6 +167,18 @@ func (s *Server) handleRatePassenger(payload json.RawMessage, session *Session) 
 		CreatedAt:     time.Now(),
 	}
 
+	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
+			return protocol.Response{Success: "error", Message: "Falha ao registrar avaliação na blockchain: " + err.Error()}
+		}
+	}
+
+	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
+			return protocol.Response{Success: "error", Message: "Falha ao registrar avaliação na blockchain: " + err.Error()}
+		}
+	}
+
 	if err := s.repository.SaveRating(rating); err != nil {
 		return protocol.Response{Success: "error", Message: "Falha ao registrar avaliação: " + err.Error()}
 	}
@@ -209,6 +230,12 @@ func (s *Server) handleFileComplaint(payload json.RawMessage, session *Session) 
 		CreatedAt:     time.Now(),
 	}
 
+	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
+			return protocol.Response{Success: "error", Message: "Falha ao registrar denúncia na blockchain: " + err.Error()}
+		}
+	}
+
 	if err := s.repository.SaveRating(complaint); err != nil {
 		return protocol.Response{Success: "error", Message: "Falha ao registrar denúncia: " + err.Error()}
 	}
@@ -226,11 +253,22 @@ func (s *Server) handleGetUserReputation(payload json.RawMessage, session *Sessi
 	}
 
 	targetUserID := dto.UserID
-	if targetUserID == uuid.Nil {
+	if targetUserID == uuid.Nil && strings.TrimSpace(dto.WalletAddress) == "" {
 		if session != nil && session.IsAuthenticated() {
 			targetUserID = session.UserID
 		} else {
 			return protocol.Response{Success: "error", Message: "Identificador de usuário não informado."}
+		}
+	}
+
+	if s.chain != nil {
+		walletHex, userName := s.resolveWalletAndName(targetUserID, dto.WalletAddress)
+		if common.IsHexAddress(walletHex) {
+			rep, err := s.getOnChainReputation(walletHex, targetUserID, userName)
+			if err != nil {
+				return protocol.Response{Success: "error", Message: "Não foi possível consultar reputação na blockchain: " + err.Error()}
+			}
+			return reputationResponse(rep, "Reputação obtida da blockchain com sucesso.")
 		}
 	}
 
@@ -240,6 +278,120 @@ func (s *Server) handleGetUserReputation(payload json.RawMessage, session *Sessi
 	}
 
 	return reputationResponse(reputation, "Reputação obtida com sucesso.")
+}
+
+func (s *Server) resolveWalletAndName(userID uuid.UUID, explicitWallet string) (string, string) {
+	wallet := strings.TrimSpace(explicitWallet)
+	name := ""
+	if userID != uuid.Nil {
+		if u, err := s.repository.GetUserByID(userID); err == nil {
+			name = u.Name
+			if wallet == "" {
+				wallet = u.WalletAddress
+			}
+		}
+	}
+	if (wallet == "" || name == "") && userID != uuid.Nil && s.peers != nil {
+		for _, peer := range s.peers.All() {
+			url := fmt.Sprintf("%s/internal/v1/users/%s/wallet", peer.InternalURL, userID)
+			req, err := http.NewRequest(http.MethodGet, url, nil)
+			if err != nil {
+				continue
+			}
+			resp, err := s.httpClient.Do(req)
+			if err != nil {
+				continue
+			}
+			if resp.StatusCode == http.StatusOK {
+				var info struct {
+					Name          string `json:"name"`
+					WalletAddress string `json:"wallet_address"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&info) == nil {
+					if name == "" {
+						name = info.Name
+					}
+					if wallet == "" {
+						wallet = info.WalletAddress
+					}
+				}
+			}
+			_ = resp.Body.Close()
+			if wallet != "" && name != "" {
+				break
+			}
+		}
+	}
+	return wallet, name
+}
+
+func (s *Server) getOnChainReputation(walletHex string, userID uuid.UUID, userName string) (*models.UserReputation, error) {
+	addr := common.HexToAddress(walletHex)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sum, err := s.chain.GetReputationSummary(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	rawRecords, err := s.chain.GetReputationRecords(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	records := make([]models.Rating, 0, len(rawRecords))
+	for _, r := range rawRecords {
+		records = append(records, models.Rating{
+			Type:       mapOnChainRecordType(r.RecordType),
+			AuthorName: r.Author.Hex(),
+			TargetID:   userID,
+			TargetName: userName,
+			Score:      int(r.Score),
+			Comment:    r.Comment,
+			CreatedAt:  time.Unix(r.Timestamp.Int64(), 0),
+		})
+	}
+
+	sort.Slice(records, func(i, j int) bool {
+		return records[i].CreatedAt.After(records[j].CreatedAt)
+	})
+
+	totalRatings := int(sum.TotalRatings.Int64())
+	avgScore := 0.0
+	if totalRatings > 0 {
+		avgScore = float64(sum.ScoreSum.Int64()) / float64(totalRatings)
+	}
+
+	return &models.UserReputation{
+		UserID:               userID,
+		UserName:             userName,
+		AverageScore:         avgScore,
+		TotalRatings:         totalRatings,
+		NoShowCount:          int(sum.NoShowCount.Int64()),
+		LateCancelledCount:   int(sum.LateCancelledCount.Int64()),
+		ComplaintCount:       int(sum.ComplaintCount.Int64()),
+		DriverCancelledCount: int(sum.DriverCancelledCount.Int64()),
+		Ratings:              records,
+	}, nil
+}
+
+func mapOnChainRecordType(t uint8) models.RatingType {
+	switch t {
+	case 0:
+		return models.RatingTypePassengerToDriver
+	case 1:
+		return models.RatingTypeDriverToPassenger
+	case 2:
+		return models.RatingTypeNoShow
+	case 3:
+		return models.RatingTypeLateCancellation
+	case 4:
+		return models.RatingTypeComplaint
+	case 5:
+		return models.RatingTypeDriverCancellation
+	default:
+		return models.RatingTypeComplaint
+	}
 }
 
 func (s *Server) resolveRideFromReservation(

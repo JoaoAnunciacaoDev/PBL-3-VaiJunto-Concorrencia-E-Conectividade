@@ -50,6 +50,24 @@ func (s *HTTPServer) handleGetReputation(c *gin.Context) {
 	c.JSON(http.StatusOK, rep)
 }
 
+func (s *HTTPServer) handleGetUserWallet(c *gin.Context) {
+	userID, err := uuid.Parse(c.Param("userID"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "userID inválido"})
+		return
+	}
+	user, err := s.repo.GetUserByID(userID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "usuário não encontrado"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"user_id":        user.ID,
+		"name":           user.Name,
+		"wallet_address": user.WalletAddress,
+	})
+}
+
 func (s *HTTPServer) handleRemoteRideCancelled(c *gin.Context) {
 	reservationID, err := uuid.Parse(c.Param("reservationID"))
 	if err != nil {

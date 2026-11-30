@@ -39,13 +39,17 @@ func (s *Server) handleGetRidePassengers(payload json.RawMessage, session *Sessi
 		for _, booking := range bookings {
 			name := booking.PassengerName
 			email := booking.PassengerEmail
-			if name == "" || email == "" {
+			wallet := booking.PassengerWallet
+			if name == "" || email == "" || wallet == "" {
 				if u, uErr := s.repository.GetUserByID(booking.PassengerID); uErr == nil {
 					if name == "" {
 						name = u.Name
 					}
 					if email == "" {
 						email = u.Email
+					}
+					if wallet == "" {
+						wallet = u.WalletAddress
 					}
 				}
 			}
@@ -54,11 +58,15 @@ func (s *Server) handleGetRidePassengers(payload json.RawMessage, session *Sessi
 				companyID = s.companyID
 			}
 			passengers = append(passengers, protocol.UserResponse{
-				ID:        booking.PassengerID,
-				Name:      name,
-				Email:     email,
-				Role:      models.RolePassenger,
-				CompanyID: companyID,
+				ID:            booking.PassengerID,
+				Name:          name,
+				Email:         email,
+				Role:          models.RolePassenger,
+				CompanyID:     companyID,
+				WalletAddress: wallet,
+				ReservationID: booking.ReservationID,
+				SegmentIndex:  booking.SegmentIndex,
+				NoShow:        booking.NoShow || s.repository.HasNoShowForRide(ride.ID, booking.PassengerID),
 			})
 		}
 

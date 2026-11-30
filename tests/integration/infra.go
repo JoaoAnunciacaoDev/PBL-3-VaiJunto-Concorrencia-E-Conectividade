@@ -275,7 +275,7 @@ func (c *TestTCPClient) Close() error {
 }
 
 func (c *TestTCPClient) Send(action protocol.Action, payload any) (protocol.Response, error) {
-	_ = c.conn.SetDeadline(time.Now().Add(4 * time.Second))
+	_ = c.conn.SetDeadline(time.Now().Add(30 * time.Second))
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return protocol.Response{}, err

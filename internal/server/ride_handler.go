@@ -51,13 +51,14 @@ func (s *Server) handleCreateRide(payload json.RawMessage, session *Session) pro
 	}
 
 	ride := &models.Ride{
-		ID:          uuid.New(),
-		DriverID:    driver.ID,
-		DriverName:  driver.Name,
-		CompanyID:   s.companyID,
-		DepartureAt: dto.DepartureAt,
-		Segments:    segments,
-		Status:      models.RideStatusScheduled,
+		ID:           uuid.New(),
+		DriverID:     driver.ID,
+		DriverName:   driver.Name,
+		DriverWallet: driver.WalletAddress,
+		CompanyID:    s.companyID,
+		DepartureAt:  dto.DepartureAt,
+		Segments:     segments,
+		Status:       models.RideStatusScheduled,
 	}
 	if !ride.IsValid() {
 		return protocol.Response{Success: "error", Message: "A rota da carona deve possuir trechos contínuos, em ordem de horário e válidos."}
@@ -93,6 +94,14 @@ func (s *Server) handleCancelRide(payload json.RawMessage, session *Session) pro
 	var dto protocol.CancelRideRequest
 	if err := protocol.UnmarshalStrict(payload, &dto); err != nil || dto.RideID == uuid.Nil {
 		return protocol.Response{Success: "error", Message: "Identificador da carona inválido."}
+	}
+
+	if s.chain != nil && len(dto.SignedTxs) > 0 {
+		for _, signed := range dto.SignedTxs {
+			if _, err := s.sendChainTx(signed); err != nil {
+				return protocol.Response{Success: "error", Message: "Falha ao registrar cancelamento na blockchain: " + err.Error()}
+			}
+		}
 	}
 
 	cancelRes, err := s.repository.CancelRideDetailed(dto.RideID, driver.ID, s.companyID)
@@ -203,6 +212,14 @@ func (s *Server) handleFinishRide(payload json.RawMessage, session *Session) pro
 		return protocol.Response{Success: "error", Message: "Identificador da carona inválido."}
 	}
 
+	if s.chain != nil && len(dto.SignedTxs) > 0 {
+		for _, signed := range dto.SignedTxs {
+			if _, err := s.sendChainTx(signed); err != nil {
+				return protocol.Response{Success: "error", Message: "Falha ao concluir carona na blockchain: " + err.Error()}
+			}
+		}
+	}
+
 	ride, err := s.repository.FinishRide(dto.RideID, driver.ID)
 	if err != nil {
 		return protocol.Response{Success: "error", Message: err.Error()}
@@ -220,6 +237,14 @@ func (s *Server) handleFinishSegment(payload json.RawMessage, session *Session) 
 	var dto protocol.FinishSegmentRequest
 	if err := protocol.UnmarshalStrict(payload, &dto); err != nil || dto.RideID == uuid.Nil || dto.SegmentID == uuid.Nil {
 		return protocol.Response{Success: "error", Message: "Identificadores de carona e trecho são obrigatórios."}
+	}
+
+	if s.chain != nil && len(dto.SignedTxs) > 0 {
+		for _, signed := range dto.SignedTxs {
+			if _, err := s.sendChainTx(signed); err != nil {
+				return protocol.Response{Success: "error", Message: "Falha ao concluir trecho na blockchain: " + err.Error()}
+			}
+		}
 	}
 
 	ride, err := s.repository.FinishSegment(dto.RideID, dto.SegmentID, driver.ID)
@@ -269,6 +294,12 @@ func (s *Server) handleReportNoShow(payload json.RawMessage, session *Session) p
 	if s.repository.HasRatingOfType(driver.ID, dto.RideID, dto.PassengerID, models.RatingTypeNoShow) ||
 		s.repository.HasNoShowForRide(dto.RideID, dto.PassengerID) {
 		return protocol.Response{Success: "error", Message: "Ausência (No-show) já foi registrada para este passageiro nesta carona."}
+	}
+
+	if s.chain != nil && dto.SignedTx != "" {
+		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
+			return protocol.Response{Success: "error", Message: "Falha ao registrar no-show na blockchain: " + err.Error()}
+		}
 	}
 
 	if _, err := s.repository.MarkBookingNoShow(dto.RideID, dto.PassengerID); err != nil {
