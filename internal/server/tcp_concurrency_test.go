@@ -29,7 +29,7 @@ func TestTCPConcurrentClientsReserveLastSeat(t *testing.T) {
 	address := startTCPTestListener(t, server)
 
 	password := "Senha@123"
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 	if err != nil {
 		t.Fatalf("gerar hash de teste: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestTCPConcurrentClientsReserveLastSeat(t *testing.T) {
 				return
 			}
 			defer conn.Close()
-			if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 				ready <- struct{}{}
 				results <- result{err: fmt.Errorf("definir prazo: %w", err)}
 				return

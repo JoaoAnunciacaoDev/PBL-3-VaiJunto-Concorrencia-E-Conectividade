@@ -14,7 +14,8 @@ RUN mkdir -p /app/bin \
     && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/api-client ./cmd/api-client \
     && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/seed ./cmd/seed \
     && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/simulator ./cmd/simulator \
-    && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/deploy-contracts ./cmd/deploy-contracts
+    && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/deploy-contracts ./cmd/deploy-contracts \
+    && CGO_ENABLED=0 GOOS=linux go build -o /app/bin/auditor ./cmd/auditor
 
 # --- Estágio final ---
 FROM alpine:latest
@@ -24,8 +25,8 @@ WORKDIR /app
 # Cria usuário sem privilégios e diretórios persistentes
 RUN addgroup -S vaijunto \
     && adduser -S -G vaijunto vaijunto \
-    && mkdir -p /app/storage/data /app/storage/logs /app/storage/wal \
-    && chown -R vaijunto:vaijunto /app/storage
+    && mkdir -p /app/storage/data /app/storage/logs /app/storage/wal /contracts \
+    && chown -R vaijunto:vaijunto /app/storage /contracts
 
 COPY --from=builder --chown=vaijunto:vaijunto /app/bin/ /app/bin/
 

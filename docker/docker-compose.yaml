@@ -116,7 +116,8 @@ services:
       "/app/bin/deploy-contracts",
       "-rpc", "http://besu-a:8545",
       "-key-file", "/config/key",
-      "-out", "/contracts/contracts.json"
+      "-out", "/contracts/contracts.json",
+      "-skip-if-exists"
     ]
     volumes:
       - ../blockchain/nodes/node-a/key:/config/key:ro
@@ -300,6 +301,27 @@ services:
       empresa-c:
         condition: service_healthy
       seed:
+        condition: service_completed_successfully
+
+  auditor:
+    image: vaijunto:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    profiles: ["tools"]
+    environment:
+      - VAIJUNTO_CHAIN_RPC=http://besu-c:8545
+      - VAIJUNTO_CONTRACTS_FILE=/contracts/contracts.json
+    volumes:
+      - contracts-shared:/contracts:ro
+    entrypoint: ["/app/bin/auditor"]
+    command: ["status"]
+    networks:
+      - vaijunto-net
+    depends_on:
+      besu-c:
+        condition: service_healthy
+      deploy-contracts:
         condition: service_completed_successfully
 
 volumes:

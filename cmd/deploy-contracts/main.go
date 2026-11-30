@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
+	"github.com/ethereum/go-ethereum/ethclient"
 )
 
 func main() {
@@ -15,15 +16,29 @@ func main() {
 	keyFile := flag.String("key-file", "blockchain/nodes/node-a/key", "chave privada do deployer")
 	chainID := flag.Int64("chain-id", chain.DefaultChainID, "Chain ID da rede Besu")
 	outPath := flag.String("out", "blockchain/contracts.json", "arquivo JSON de saída com endereços")
+	skipIfExists := flag.Bool("skip-if-exists", false, "pula redeploy se o arquivo existir e houver código on-chain")
 	flag.Parse()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	if *skipIfExists {
+		if existing, err := chain.LoadAddresses(*outPath); err == nil {
+			if eth, dErr := ethclient.DialContext(ctx, *rpcURL); dErr == nil {
+				code, cErr := eth.CodeAt(ctx, existing.EscrowAddr(), nil)
+				eth.Close()
+				if cErr == nil && len(code) > 0 {
+					fmt.Printf("Contratos já implantados e ativos em %s (Escrow=%s); pulando redeploy.\n", *outPath, existing.Escrow)
+					return
+				}
+			}
+		}
+	}
 
 	deployer, err := chain.LoadWalletFromFile(*keyFile)
 	if err != nil {
 		log.Fatalf("Erro ao carregar chave do deployer: %v", err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 
 	fmt.Printf("Implantando contratos na rede %s (deployer=%s)...\n", *rpcURL, deployer.Address.Hex())
 	addrs, err := chain.DeployAll(ctx, *rpcURL, deployer, *chainID)

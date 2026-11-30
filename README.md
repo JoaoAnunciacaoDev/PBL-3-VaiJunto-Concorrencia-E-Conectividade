@@ -1,34 +1,50 @@
-# VaiJunto — Consórcio Distribuído de Caronas Compartilhadas
+# VaiJunto — Consórcio Distribuído de Caronas Compartilhadas com Ledger Blockchain
 
-Aplicação de caronas compartilhadas distribuída construída em Go para a disciplina de **Concorrência e Conectividade (PBL 2)**. 
+Aplicação distribuída de caronas compartilhadas construída em Go + Solidity para **Concorrência e Conectividade (PBL 2 e PBL 3)**.
 
-O sistema implementa um **consórcio descentralizado** formado por múltiplas empresas independentes (`empresa-a`, `empresa-b`, `empresa-c`), onde passageiros podem buscar e reservar itinerários intermunicipais compostos por trechos operados por diferentes empresas parceiras, **sem qualquer banco de dados compartilhado, sem coordenador fixo central e sem sistemas de terceiros (sem Redis, ZooKeeper, etcd ou Consul)**.
-
-A consistência e a atomicidade das reservas entre os múltiplos servidores são garantidas através de uma implementação própria de **Two-Phase Commit (2PC)**, **Relógios Lógicos de Lamport**, **Locks temporizados por TTL** e **Write-Ahead Log (WAL)** com sincronização síncrona em disco (`fsync`).
+O sistema implementa um **consórcio descentralizado** formado por múltiplas empresas independentes (`empresa-a`, `empresa-b`, `empresa-c`) sem banco de dados compartilhado nem autoridade central única:
+- **Coordenação de Assentos e Concorrência (PBL 2):** **Two-Phase Commit (2PC)**, **Relógios Lógicos de Lamport**, **Locks temporizados por TTL** e **Write-Ahead Log (WAL)** com `fsync`.
+- **Ledger Distribuído, Pagamentos e Reputação Imutável (PBL 3):** Rede permissionada **Hyperledger Besu** com 3 nós validadores (**Clique PoA**, `chainId: 13370`, gas zero), **carteiras ECDSA não-custodiais (`secp256k1`)** no cliente e 4 smart contracts em Solidity (**Token VJT**, **Identidade**, **Escrow Atômico** e **Reputação *append-only***).
 
 ---
 
-## Arquitetura Distribuída
+## Arquitetura Distribuída e Blockchain
 
-Cada empresa do consórcio executa uma instância completa e isolada do servidor, possuindo:
-1. **Porta TCP (ex: :8080):** Atendimento a clientes de terminal (passageiros e motoristas) via mensagens JSON delimitadas por quebra de linha.
-2. **Porta HTTP REST (ex: :8081):** Comunicação inter-servidores via API REST com framework Gin Gonic (`/internal/v1/...`).
-3. **Repositório Próprio com Mutexes Granulares:** Armazenamento isolado em disco (`state.json`), sem compartilhamento de dados entre empresas.
-4. **Write-Ahead Log (WAL):** Log transacional persistente em disco (JSON Lines) para garantir durabilidade e recuperação após quedas.
-5. **Relógio Lógico de Lamport:** Ordenação causal de eventos sem dependência de relógios físicos.
-6. **LockStore com TTL:** Exclusão mútua distribuída com liberação automática de assentos após 10 segundos em caso de falha do coordenador.
+Cada empresa do consórcio executa um servidor Go completo e isolado pareado com seu próprio nó validador Hyperledger Besu:
 
+1. **Servidor da Empresa (`api-server`):**
+   - **Porta TCP (`:8080`, `:8082`, `:8084`):** atendimento a clientes de terminal (`api-client`).
+   - **Porta HTTP REST (`:8081`, `:8083`, `:8085`):** coordenação inter-servidores via Gin Gonic (`/internal/v1/...`).
+   - **Estado Local Isolado + WAL + Locks TTL:** controle atômico de assentos via 2PC.
+2. **Nó Hyperledger Besu (`besu-a`, `besu-b`, `besu-c`):**
+   - **Portas JSON-RPC (`:8545`, `:8547`, `:8549`):** sincronização P2P de blocos e execução determinística na EVM.
+3. **Auditor Independente (`cmd/auditor`):**
+   - Conecta diretamente via JSON-RPC a qualquer nó Besu sem depender dos servidores Go das empresas.
+
+```text
+  [api-client] ──assinatura ECDSA local──► [Servidor Empresa A] ◄──REST 2PC──► [Servidor Empresa B]
+                                                    │                                   │
+                                             JSON-RPC (:8545)                    JSON-RPC (:8547)
+                                                    ▼                                   ▼
+  [auditor] ──JSON-RPC (:8549)───────────► [Besu C] ◄────── P2P Clique PoA ──────► [Besu A / B]
 ```
-       [Passageiro] ──TCP (:8080)──► [Servidor Empresa A]
-                                            ▲  │
-                       POST /prepare, commit│  │REST (:8081)
-                                            │  ▼
-                                     [Servidor Empresa B]
-                                            ▲  │
-                       POST /prepare, commit│  │REST (:8081)
-                                            │  ▼
-                                     [Servidor Empresa C]
-```
+
+### Smart Contracts (`contracts/src/`)
+
+| Contrato | Responsabilidade | Garantias On-Chain |
+|---|---|---|
+| **`VaiJuntoToken.sol`** | Token ERC-20 `VJT` em centavos | Previne gasto duplo nativamente na EVM (`transferFrom` verifica saldo). |
+| **`IdentityRegistry.sol`** | Vínculo `identityHash` → `wallet` | Impede recadastro com nova carteira para apagar histórico ao migrar de empresa (`updateCompany`). |
+| **`VaiJuntoEscrow.sol`** | Escrow e liquidação multitrecho | Trava `VJT` na reserva; libera pagamento aos motoristas ao concluir todos os trechos (`completeSegment`); aplica cancelamentos por faixa (`>24h` 100%, `2h–24h` 70%/30%, `<2h` retenção + `LATE_CANCELLATION`) e `reportNoShow`. |
+| **`VaiJuntoReputation.sol`** | Reputação *append-only* | Sem edição ou exclusão; valida participação real no `VaiJuntoEscrow`, bloqueia nota duplicada por `(itineraryId, segmentIndex, author)` e registra denúncias (`fileComplaint`). |
+
+### Integração Atômica: `2PC PREPARE` ➔ `Escrow On-Chain` ➔ `2PC COMMIT`
+
+1. O cliente (`api-client`) consulta `nonce` e endereços via `get_chain_info`, assina localmente a transação `createItinerary` com sua chave ECDSA (`gasPrice = 0`) e envia `signed_tx` no `confirm_reservation`.
+2. O coordenador trava os assentos remotos e locais na fase **`2PC PREPARE`** (`WAL: PREPARED`).
+3. O coordenador submete `signed_tx` ao nó Besu e aguarda a mineração do recibo na EVM:
+   - Se a transação **reverter** (ex.: saldo insuficiente / tentativa de gasto duplo), executa **`2PC ABORT`** e libera todos os assentos imediatamente.
+   - Se **confirmar** (`status == 1`), grava `WAL: COMMITTED` com `fsync` e finaliza o **`2PC COMMIT`** nos participantes.
 
 ---
 
@@ -36,396 +52,157 @@ Cada empresa do consórcio executa uma instância completa e isolada do servidor
 
 ```text
 .
+├── blockchain/                 # genesis.json Clique PoA e chaves dos 3 nós Besu
 ├── cmd/
-│   ├── api-client/          # Cliente interativo de terminal TCP
-│   ├── api-server/          # Servidor da empresa (TCP + REST Gin)
-│   ├── seed/                # Povoamento de dados de teste/demonstração
-│   └── simulator/           # Simulador de estresse com passageiros simultâneos
+│   ├── api-client/             # Cliente interativo TCP com carteira local não-custodial
+│   ├── api-server/             # Servidor da empresa (TCP + REST 2PC + integração RPC)
+│   ├── auditor/                # CLI independente de auditoria direta no JSON-RPC do Besu
+│   ├── deploy-contracts/       # Deploy determinístico dos 4 contratos e saída contracts.json
+│   ├── seed/                   # Povoamento de usuários, mint inicial de VJT e caronas
+│   └── simulator/              # Simulador de estresse concorrente
+├── contracts/                  # Projeto Foundry (Solidity src/, test/ e foundry.toml)
 ├── docker/
-│   ├── Dockerfile           # Multi-stage build com binários estáticos
-│   └── docker-compose.yaml  # Orquestração do consórcio com 3 empresas
+│   ├── Dockerfile              # Build multi-stage com binários estáticos Go
+│   └── docker-compose.yaml     # Orquestração: 3 nós Besu + deploy + 3 empresas + seed + tools
 ├── internal/
-│   ├── client/              # Comunicação TCP e interface de terminal do cliente
-│   ├── consortium/          # O coração distribuído: Lamport, WAL, LockStore, 2PC
-│   │   ├── coordinator.go   # Orquestrador do Two-Phase Commit
-│   │   ├── lamport_clock.go # Relógio lógico de Lamport thread-safe (CAS)
-│   │   ├── peer_registry.go # Registro dinâmico de empresas parceiras
-│   │   ├── segment_lock.go  # Locks de pré-reserva com TTL e prioridade determinística
-│   │   └── wal.go           # Write-Ahead Log com fsync síncrono
-│   ├── enum/                # Cidades, perfis e status de reservas
-│   ├── httpapi/             # API REST inter-servidores (Gin Gonic)
-│   ├── models/              # Entidades de domínio (Ride, Stage, ReservedSegment)
-│   ├── protocol/            # Protocolo TCP, envelopes, DTOs e framing
-│   ├── server/              # Engine do servidor, repositório e mutexes granulares
-│   └── utils/               # Utilitários de terminal e arquivos
-├── tests/
-│   └── integration/         # Testes automatizados sob concorrência e injeção de falhas
-│       ├── double_booking_test.go   # Validação de zero double-booking (21 concorrentes)
-│       ├── infra.go                 # Infraestrutura de cluster em-processo
-│       ├── partial_itinerary_test.go# Prova de atomicidade em itinerários multitrecho
-│       └── recovery_test.go         # Recuperação de assentos bloqueados pós-crash
-├── go.mod                   # Definição do módulo Go
-├── go.sum                   # Checksums das dependências
-├── PROTOCOL.md              # Documentação das mensagens TCP/JSON (Clientes)
-├── REST_API.md              # Documentação da API REST Inter-Servidores (2PC)
-└── README.md                # Esta documentação
+│   ├── chain/                  # Cliente ethclient, carteiras, txbuilder e bindings abigen
+│   ├── client/                 # Interface de terminal e assinatura offline (chain_helper.go)
+│   ├── consortium/             # Coordenador 2PC, Lamport Clock, LockStore com TTL e WAL
+│   ├── enum/                   # Cidades, perfis e enums de domínio
+│   ├── httpapi/                # API REST inter-servidores (Gin Gonic)
+│   ├── models/                 # Entidades Ride, Stage, User, Reservation
+│   ├── protocol/               # Mensagens TCP/JSON delimitadas por quebra de linha
+│   ├── server/                 # Repositório, handlers TCP e handler blockchain
+│   └── utils/                  # Utilitários de terminal e arquivos
+├── scripts/
+│   ├── demo_resilience_and_tampering.ps1  # Demo queda + adulteração (Windows PowerShell)
+│   └── demo_resilience_and_tampering.sh   # Demo queda + adulteração (Linux/macOS Bash)
+└── tests/integration/          # Suíte E2E (2PC, crash WAL, segurança e fraudes blockchain)
 ```
 
 ---
 
 ## Pré-requisitos
 
-- **Go 1.27** ou superior instalado (`go version`)
-- **Docker e Docker Compose** (opcional, para execução em contêineres)
-- Terminal (PowerShell, CMD, Bash)
+- **Go 1.27** ou superior (`go version`)
+- **Docker e Docker Compose**
+- **Foundry (`forge`)** *(opcional, apenas para rodar os testes unitários Solidity em `contracts/`)*
 
 ---
 
 ## Como Executar
 
-### Cenário 1: Execução Local Rápida via Docker Compose (Mesma Máquina)
+### 1. Subir a Stack Completa via Docker Compose
 
-O `docker-compose.yaml` orquestra o consórcio com as 3 empresas em contêineres isolados, cada um com volume de disco próprio, e roda automaticamente o serviço de `seed` assim que todos estiverem saudáveis:
+O [docker-compose.yaml](file:///c:/Users/js528/Documents/GitHub/PBL-3-VaiJunto-Concorrencia-E-Conectividade/docker/docker-compose.yaml) sobe os 3 validadores Besu (`besu-a`, `besu-b`, `besu-c`), implanta os contratos (`deploy-contracts -skip-if-exists`), inicializa os 3 servidores de empresa (`empresa-a`, `empresa-b`, `empresa-c`) e executa o `seed` (incluindo mint de `50000` VJT = R$ 500,00 por passageiro):
 
 ```bash
-# 1. Constrói as imagens, sobe as 3 empresas e executa o seed multiconsórcio automaticamente
+# Construir imagens e subir toda a infraestrutura em segundo plano
 docker compose -f docker/docker-compose.yaml up -d --build
 
-# 2. Acompanhar os logs dos servidores ativos em tempo real (coloridos por empresa):
+# Verificar status dos serviços e logs do seed
+docker compose -f docker/docker-compose.yaml ps -a
 docker compose -f docker/docker-compose.yaml logs -f empresa-a empresa-b empresa-c
+```
 
-# (Ou ver logs de uma empresa específica: logs -f empresa-a)
+Portas publicadas no host:
+- **Empresas (TCP / REST):** Empresa A (`8080` / `8081`), Empresa B (`8082` / `8083`), Empresa C (`8084` / `8085`).
+- **Blockchain Besu (JSON-RPC):** `besu-a` (`8545`), `besu-b` (`8547`), `besu-c` (`8549`).
 
-# 3. Abre um cliente interativo de terminal conectado à Empresa A
+### 2. Abrir o Cliente Interativo (`api-client`)
+
+```bash
+# Conectar na Empresa A (ou altere para empresa-b:8080 / empresa-c:8080)
 docker compose -f docker/docker-compose.yaml run --rm client
-
-# Para conectar o cliente na Empresa B ou C (direto via argumento ou via -e):
 docker compose -f docker/docker-compose.yaml run --rm client -addr empresa-b:8080
-docker compose -f docker/docker-compose.yaml run --rm client -addr empresa-c:8080
-# (Ou via variável de ambiente: run --rm -e VAIJUNTO_SERVER_ADDR=empresa-b:8080 client)
 ```
 
-> **Nota sobre o Cliente Interativo:** O serviço `client` utiliza o perfil `profiles: ["tools"]`, o que significa que o comando `docker compose up -d` sobe apenas os servidores e o seed em segundo plano. Para interagir com o terminal do cliente, utilize sempre `docker compose run --rm client`, conectando teclado e tela diretamente à sessão.
+### 3. Executar o Auditor Independente (`cmd/auditor`)
 
-Portas publicadas na máquina host:
-- **Empresa A:** TCP `8080` | REST `8081`
-- **Empresa B:** TCP `8082` | REST `8083`
-- **Empresa C:** TCP `8084` | REST `8085`
+O auditor consulta diretamente qualquer nó Besu sem usar as portas `:8080`/`:8081` das empresas:
 
-#### Monitoramento de Logs no Docker Compose:
 ```bash
-# Acompanhar logs de todos os 3 servidores simultaneamente em tempo real:
-docker compose -f docker/docker-compose.yaml logs -f empresa-a empresa-b empresa-c
+# Via Docker Compose (consulta http://besu-c:8545):
+docker compose -f docker/docker-compose.yaml run --rm auditor status
+docker compose -f docker/docker-compose.yaml run --rm auditor user -identity "alice@gmail.com"
+docker compose -f docker/docker-compose.yaml run --rm auditor itinerary -id "<UUID-DO-ITINERARIO>"
 
-# Acompanhar logs de um servidor específico:
-docker compose -f docker/docker-compose.yaml logs -f empresa-a
-
-# Consultar as últimas 50 linhas do log sem manter o processo anexado:
-docker compose -f docker/docker-compose.yaml logs --tail 50 empresa-a
+# Ou nativamente via Go contra o host:
+go run ./cmd/auditor -rpc http://localhost:8549 -contracts-file blockchain/contracts.json status
 ```
 
-Para parar e remover os contêineres:
+Para derrubar os serviços e limpar volumes (reset completo da rede):
 ```bash
-docker compose -f docker/docker-compose.yaml down
-```
-
----
-
-### Catálogo de Viagens e Dados Pré-configurados (Seed)
-
-> **Disponibilidade Temporal dos Dados:**  
-> Por padrão, o utilitário `cmd/seed` cria registros para a data corrente (`D`) e para a data subsequente (`D+1`), no formato `dd/mm/aaaa`. Essa estratégia assegura a disponibilidade contínua de itinerários para consultas e testes independentemente do dia em que o ambiente for instanciado.
-
-#### 1. Catálogo de Caronas por Empresa
-
-##### Empresa A (Servidor TCP: `:8080` | REST: `:8081`)
-* **Motorista:** Ana (`ana@empresa-a.com`) | Veículo: *Toyota Corolla Branco (Placa: ANA-1A01)* | Capacidade: 4 vagas
-  * **Carona 1 (Itinerário com múltiplos trechos):**
-    * Trecho 1: `Salvador` (07:00) ➔ `Feira de Santana` (08:30) — R$ 35,00
-    * Trecho 2: `Feira de Santana` (08:45) ➔ `Alagoinhas` (09:45) — R$ 20,00
-  * **Carona 2 (Rota Concorrente):**
-    * Trecho Único: `Feira de Santana` (08:00) ➔ `Salvador` (09:30) — R$ 35,00
-
-##### Empresa B (Servidor TCP: `:8082` | REST: `:8083`)
-* **Motorista:** Bruno (`bruno@empresa-b.com`) | Veículo: *Honda Civic Prata (Placa: BRU-2B02)* | Capacidade: 4 vagas
-  * **Carona 1 (Trecho Intermediário para Chapada Diamantina):**
-    * Trecho Único: `Feira de Santana` (09:00) ➔ `Lençóis` (13:00) — R$ 65,00  
-      *(Permite conexão com a Carona 1 da Empresa A, cuja chegada em Feira de Santana ocorre às 08:30)*
-  * **Carona 2 (Rota Concorrente):**
-    * Trecho Único: `Feira de Santana` (08:15) ➔ `Salvador` (09:45) — R$ 30,00
-
-##### Empresa C (Servidor TCP: `:8084` | REST: `:8085`)
-* **Motorista:** Carlos (`carlos@empresa-c.com`) | Veículo: *Jeep Renegade Preto (Placa: CAR-3C03)* | Capacidade: 4 vagas
-  * **Carona 1 (Trecho Final para Região Sudoeste):**
-    * Trecho Único: `Lençóis` (14:00) ➔ `Vitória da Conquista` (18:00) — R$ 55,00  
-      *(Permite conexão com a Carona 1 da Empresa B, cuja chegada em Lençóis ocorre às 13:00)*
-  * **Carona 2 (Rota Concorrente):**
-    * Trecho Único: `Feira de Santana` (08:30) ➔ `Salvador` (10:00) — R$ 25,00
-
----
-
-#### 2. Cenários de Validação do Consórcio
-
-* **Cenário A — Consulta e Comparação de Tarifas:**
-  * **Rota consultada:** `Feira de Santana` ➔ `Salvador`
-  * **Comportamento:** O servidor consultado agrega ofertas de todos os nós ativos do consórcio, retornando três opções concorrentes:
-    1. Empresa C (Carlos): R$ 25,00 (08:30)
-    2. Empresa B (Bruno): R$ 30,00 (08:15)
-    3. Empresa A (Ana): R$ 35,00 (08:00)
-
-* **Cenário B — Transação Atômica Distribuída entre 2 Empresas (2PC):**
-  * **Rota consultada:** `Salvador` ➔ `Lençóis`
-  * **Composição:** Trecho 1 na **Empresa A** (07:00) + Trecho 2 na **Empresa B** (09:00).
-  * **Garantia:** Coordenação atômica Two-Phase Commit entre os servidores da Empresa A (coordenador) e da Empresa B (participante).
-
-* **Cenário C — Transação Atômica Triangular entre 3 Empresas (2PC):**
-  * **Rota consultada:** `Salvador` ➔ `Vitória da Conquista`
-  * **Composição:** Trecho 1 na **Empresa A** (SSA ➔ FSA) + Trecho 2 na **Empresa B** (FSA ➔ Lençóis) + Trecho 3 na **Empresa C** (Lençóis ➔ Conquista).
-  * **Garantia:** Coordenação do commit em duas fases envolvendo simultaneamente os três nós independentes do consórcio.
-
----
-
-#### 3. Usuários e Senhas Pré-cadastrados para Login:
-> **Senha padrão para todas as contas:** `12345678Abc#`
-
-| Empresa | Papel | Nome | E-mail de Login | Senha |
-|---|---|---|---|---|
-| **Empresa A** | Passageira | Alice Passageira | `alice@gmail.com` | `12345678Abc#` |
-| **Empresa A** | Motorista | Ana Motorista | `ana@empresa-a.com` | `12345678Abc#` |
-| **Empresa B** | Passageiro | Beto Passageiro | `beto@gmail.com` | `12345678Abc#` |
-| **Empresa B** | Motorista | Bruno Motorista | `bruno@empresa-b.com` | `12345678Abc#` |
-| **Empresa C** | Passageira | Carla Passageira | `carla@gmail.com` | `12345678Abc#` |
-| **Empresa C** | Motorista | Carlos Motorista | `carlos@empresa-c.com` | `12345678Abc#` |
-
----
-
-### Cenário 2: Execução Distribuída em Múltiplos Computadores Físicos
-
-Para implantação do consórcio em computadores distintos interconectados via rede local (LAN ou Wi-Fi):
-
-1. Identifique o endereço IP local de cada computador (`ip a` ou `hostname -I` no Linux; `ipconfig` no Windows):
-   - **PC 1 (Empresa A):** Exemplo: `192.168.1.10`
-   - **PC 2 (Empresa B):** Exemplo: `192.168.1.20`
-   - **PC 3 (Empresa C):** Exemplo: `192.168.1.30`
-
-#### Opção A: Execução Nativa em Go
-
-**No Computador 1 (Empresa A):**
-```bash
-go run ./cmd/api-server -company-id empresa-a -tcp-addr 0.0.0.0:8080 -http-addr 0.0.0.0:8081 -peers "empresa-b=http://192.168.1.20:8081,empresa-c=http://192.168.1.30:8081"
-```
-
-**No Computador 2 (Empresa B):**
-```bash
-go run ./cmd/api-server -company-id empresa-b -tcp-addr 0.0.0.0:8080 -http-addr 0.0.0.0:8081 -peers "empresa-a=http://192.168.1.10:8081,empresa-c=http://192.168.1.30:8081"
-```
-
-**No Computador 3 (Empresa C):**
-```bash
-go run ./cmd/api-server -company-id empresa-c -tcp-addr 0.0.0.0:8080 -http-addr 0.0.0.0:8081 -peers "empresa-a=http://192.168.1.10:8081,empresa-b=http://192.168.1.20:8081"
-```
-
-#### Opção B: Execução com Contêineres Docker Individuais
-
-Neste modelo, cada estação executa exclusivamente o contêiner do seu respectivo nó, expondo as portas `8080` (clientes) e `8081` (comunicação inter-nós):
-
-1. Construção da imagem Docker em cada estação:
-```bash
-docker build --no-cache -t vaijunto:local -f docker/Dockerfile .
-```
-
-2. Inicialização dos serviços em cada estação:
-
-**No Computador 1 (Empresa A):**
-```bash
-docker rm -f empresa-a 2>/dev/null
-
-docker run -d \
-  --name empresa-a \
-  --restart unless-stopped \
-  -p 8080:8080 \
-  -p 8081:8081 \
-  -v empresa-a-data:/app/storage \
-  vaijunto:local \
-  /app/bin/api-server \
-  -company-id empresa-a \
-  -data-dir /app/storage/data \
-  -tcp-addr :8080 \
-  -http-addr :8081 \
-  -peers "empresa-b=http://172.16.103.12:8081,empresa-c=http://172.16.103.10:8081"
-```
-
-**No Computador 2 (Empresa B):**
-```bash
-docker rm -f empresa-b 2>/dev/null
-
-docker run -d \
-  --name empresa-b \
-  --restart unless-stopped \
-  -p 8080:8080 \
-  -p 8081:8081 \
-  -v empresa-b-data:/app/storage \
-  vaijunto:local \
-  /app/bin/api-server \
-  -company-id empresa-b \
-  -data-dir /app/storage/data \
-  -tcp-addr :8080 \
-  -http-addr :8081 \
-  -peers "empresa-a=http://172.16.103.11:8081,empresa-c=http://172.16.103.10:8081"
-```
-
-**No Computador 3 (Empresa C):**
-```bash
-docker rm -f empresa-c 2>/dev/null
-
-docker run -d \
-  --name empresa-c \
-  --restart unless-stopped \
-  -p 8080:8080 \
-  -p 8081:8081 \
-  -v empresa-c-data:/app/storage \
-  vaijunto:local \
-  /app/bin/api-server \
-  -company-id empresa-c \
-  -data-dir /app/storage/data \
-  -tcp-addr :8080 \
-  -http-addr :8081 \
-  -peers "empresa-a=http://172.16.103.11:8081,empresa-b=http://172.16.103.12:8081"
-```
-
-#### Monitoramento de Logs por Nó:
-```bash
-# No terminal da Empresa A:
-docker logs -f empresa-a
-
-# No terminal da Empresa B:
-docker logs -f empresa-b
-
-# No terminal da Empresa C:
-docker logs -f empresa-c
-```
-*(Durante uma transação distribuída, o nó coordenador registrará os estágios do 2PC enquanto o nó participante registrará o processamento HTTP nos endpoints de pré-reserva e commit).*
-
----
-
-### Inicialização dos Dados no Consórcio Distribuído
-
-Após a inicialização dos servidores nas três estações, execute o povoamento inicial a partir de **qualquer computador** da rede (operação única para todo o consórcio):
-
-```bash
-# Execução via Go:
-go run ./cmd/seed -servers="empresa-a=192.168.1.10:8080,empresa-b=192.168.1.20:8080,empresa-c=192.168.1.30:8080"
-
-# Execução via Docker:
-docker run --rm vaijunto:local /app/bin/seed -servers="empresa-a=172.16.103.11:8080,empresa-b=172.16.103.12:8080,empresa-c=172.16.103.10:8080"
-```
-
----
-
-### Execução dos Clientes de Terminal
-
-O cliente interativo de terminal pode ser executado em qualquer computador conectado à rede:
-
-#### 1. Execução via Go Nativo:
-```bash
-# Conexão à Empresa A:
-go run ./cmd/api-client -addr 192.168.1.10:8080
-
-# Conexão à Empresa B:
-go run ./cmd/api-client -addr 192.168.1.20:8080
-
-# Conexão à Empresa C:
-go run ./cmd/api-client -addr 192.168.1.30:8080
-```
-
-#### 2. Execução via Contêiner Docker (Interativo):
-```bash
-# Conexão à Empresa A:
-docker run -it --rm vaijunto:local /app/bin/api-client -addr 192.168.1.10:8080
-
-# Conexão à Empresa B:
-docker run -it --rm vaijunto:local /app/bin/api-client -addr 192.168.1.20:8080
-
-# Conexão à Empresa C:
-docker run -it --rm vaijunto:local /app/bin/api-client -addr 192.168.1.30:8080
-```
-
----
-
-## Simulador de Alta Carga Concorrente
-
-O projeto inclui um simulador autônomo de estresse (`cmd/simulator`) que gera dezenas de passageiros simultâneos concorrendo por vagas e medindo throughput e rejeições:
-
-```bash
-# Execução direta via Docker Compose (sobe os nós, roda o seed e executa o teste de estresse):
-docker compose -f docker/docker-compose.yaml run --build --rm simulator
-
-# Para resetar os assentos e rodar novamente do zero:
 docker compose -f docker/docker-compose.yaml down -v
-docker compose -f docker/docker-compose.yaml run --build --rm simulator
-
-# Ou executando nativamente em Go contra nós locais já ligados:
-go run ./cmd/simulator -companies="empresa-a=localhost:8080,empresa-b=localhost:8082,empresa-c=localhost:8084" -passengers=30 -duration=15s
 ```
 
 ---
 
-## Testes Automatizados e Injeção de Falhas
+## Catálogo de Dados do Seed
 
-O sistema conta com testes unitários em todos os pacotes e uma suíte completa de **testes de integração com injeção de falhas** (`tests/integration/`):
+> O `cmd/seed` cria caronas para hoje (`D`) e amanhã (`D+1`) e distribui **50000 VJT (R$ 500,00)** para cada passageiro.
 
-Execute toda a suíte de testes do projeto:
-```bash
-# Executando nativamente com Go:
-go test ./... -v
-
-# Ou executando toda a suíte de testes via Docker (sem necessidade de Go instalado na máquina):
-docker run --rm -v ${PWD}:/app -w /app golang:1.27 go test ./... -v
-```
-
-Executar um teste específico (ex.: teste de reserva concorrente ou teste de recuperação):
-```bash
-# Executando nativamente com Go:
-go test -v -run TestNoDoubleSeatBooking ./tests/integration
-go test -v -run TestDistributedCancellationAndDuplicateCheck ./tests/integration
-
-# Ou executando o teste específico via Docker:
-docker run --rm -v ${PWD}:/app -w /app golang:1.27 go test -v -run TestNoDoubleSeatBooking ./tests/integration
-```
-
-Executar os testes de um pacote específico (ex.: consortium ou httpapi):
-```bash
-# Executando nativamente com Go:
-go test -v ./internal/consortium/...
-
-# Ou via Docker:
-docker run --rm -v ${PWD}:/app -w /app golang:1.27 go test -v ./internal/consortium/...
-```
-
-### Propriedades Distribuídas Provadas nos Testes:
-
-1. **`TestNoDoubleSeatBooking`:** 21 clientes simultâneos distribuídos entre as 3 empresas disputam um único assento remanescente. O teste valida que **estritamente 1 cliente tem a reserva confirmada e 20 são rejeitados**, provando a ausência de reservas duplicadas.
-2. **`TestNoPartialItinerary`:** Em um itinerário multitrecho inter-empresas, simula a queda do servidor participante durante o `PREPARE` e rejeições de vagas. Comprova que **nenhum assento é consumido de forma parcial (Rollback Atômico total)**.
-3. **`TestNoBlockedSeatsAfterRecovery`:** Simula um participante que recebe um `PREPARE` e cai antes de receber o `COMMIT`. Após a expiração do TTL (10s), o servidor é religado e o teste comprova que o assento foi desbloqueado e pode ser reservado normalmente por novos passageiros.
+- **Senha padrão das contas:** `12345678Abc#`
+- **Empresa A (`:8080`):** Passageira `alice@gmail.com` | Motorista `ana@empresa-a.com` (`ANA-1A01`)
+  - `Salvador -> Alagoinhas` e `Feira de Santana -> Salvador` (08:00, R$ 35,00)
+- **Empresa B (`:8082`):** Passageiro `beto@gmail.com` | Motorista `bruno@empresa-b.com` (`BRU-2B02`)
+  - `Feira de Santana -> Lençóis` (09:00, R$ 65,00) e `Feira de Santana -> Salvador` (08:15, R$ 30,00)
+- **Empresa C (`:8084`):** Passageira `carla@gmail.com` | Motorista `carlos@empresa-c.com` (`CAR-3C03`)
+  - `Lençóis -> Vitória da Conquista` (14:00, R$ 55,00) e `Feira de Santana -> Salvador` (08:30, R$ 25,00)
 
 ---
 
-## Referência da API REST Inter-Empresas (Gin)
+## Testes Automatizados e Demonstração de Falhas
 
-| Método | Endpoint | Descrição |
-|---|---|---|
-| `GET` | `/internal/v1/health` | Healthcheck do nó e valor atual do Lamport Clock |
-| `GET` | `/internal/v1/rides?date=YYYY-MM-DD` | Consulta de caronas ativas por data |
-| `POST` | `/internal/v1/segments/:segmentID/prepare` | Fase 1 do 2PC: valida assento e adquire lock com TTL |
-| `POST` | `/internal/v1/segments/:segmentID/commit` | Fase 2 do 2PC: efetiva decremento e libera lock |
-| `POST` | `/internal/v1/segments/:segmentID/abort` | Fase 2 do 2PC: aborta transação e libera lock |
-| `GET` | `/internal/v1/segments/:segmentID/status/:txID`| Consulta estado da transação para recuperação pós-queda |
+### 1. Smart Contracts (Foundry)
+```bash
+cd contracts
+forge test -vv
+```
+
+### 2. Suíte Go com Race Detector (com Besu ativo)
+```bash
+# Compilar binários estáticos
+CGO_ENABLED=0 go build ./...
+
+# Rodar toda a suíte (unitários, 2PC, auditor independente e segurança on-chain)
+go test -race -count=1 ./...
+
+# Rodar apenas os testes de segurança blockchain:
+go test -v -count=1 -run "TestSecurity" ./tests/integration/...
+
+# Rodar apenas o auditor independente:
+go test -v -count=1 ./cmd/auditor/...
+```
+
+Cobertura de integração e segurança adicionada para o PBL 3:
+- **`TestConsortium2PCWithBesuEscrowAndReputation`:** fluxo completo multitrecho inter-empresas integrando 2PC, `VaiJuntoEscrow` e `VaiJuntoReputation`.
+- **`TestSecurityDoubleSpendPrevented`:** duas reservas concorrentes disputando os mesmos `3000` centavos; apenas 1 confirma e a segunda sofre revert na EVM com rollback do assento no 2PC.
+- **`TestSecurityAntiImpersonationAndDuplicateRating`:** bloqueia conclusão de trecho por terceiro, avaliação por não-participante e avaliação duplicada.
+- **`TestSecurityCompanyMigrationPreservesReputation`:** bloqueia recadastro Sybil com o mesmo `identityHash` em nova carteira e prova preservação de nota após `updateCompany`.
+- **`TestAuditorIndependentFromCompanyServers`:** audita saldo, identidade, reputação e eventos do escrow consultando apenas `besu-c`, sem servidores de empresa ligados.
+
+### 3. Script Automatizado de Queda e Adulteração de Nó
+
+Com o Docker Compose em execução, os scripts abaixo demonstram automaticamente:
+1. **Cenário A (Queda e Ressincronização):** para `besu-c`, valida que `besu-a` e `besu-b` continuam minerando, religa `besu-c` e confirma sincronização automática de blocos.
+2. **Cenário B (Adulteração de Disco):** corrompe `database/CURRENT` e `MANIFEST*` no volume de `besu-c`, confirma que o nó corrompido falha sem servir estado adulterado enquanto os nós honestos seguem operando, e executa recuperação limpa a partir dos pares.
+
+```powershell
+# Windows (PowerShell):
+powershell -ExecutionPolicy Bypass -File scripts\demo_resilience_and_tampering.ps1
+```
+```bash
+# Linux / macOS:
+bash scripts/demo_resilience_and_tampering.sh
+```
 
 ---
 
-## Fundamentos Teóricos e Garantias de Consistência
+## Fundamentos de Segurança
 
-- **Consenso sem Coordenador Fixo:** Qualquer nó do consórcio que recebe a solicitação de reserva atua como coordenador autônomo para aquela transação específica.
-- **Ordem Total Determinística:** A resolução de conflitos concorrentes por assentos utiliza a tupla `(LamportClock, CoordinatorCompanyID)`. Como o identificador da empresa é único no consórcio, assegura-se desempate determinístico sem risco de impasses (*deadlocks*).
-- **Ponto de Não-Retorno:** A decisão de `COMMIT` é registrada no Write-Ahead Log (WAL) com chamada síncrona `fsync` antes do envio das confirmações aos participantes. Em caso de falha de energia, o estado é reconstruído durante a inicialização do nó.
-- **Prevenção do Blocking Problem:** Locks temporizados por TTL nos nós participantes impedem que indisponibilidades prolongadas de nós coordenadores causem bloqueio permanente de vagas.
+- **Não-Custodialidade (ECDSA `secp256k1`):** chaves privadas ficam apenas no cliente; servidores de empresa recebem transações já assinadas (`signed_tx`), tornando impossível gastar créditos ou avaliar em nome de outro usuário (`msg.sender` autenticado criptograficamente).
+- **Execução Determinística na EVM:** toda regra financeira (saldo `VJT`, liberação de escrow e faixas temporais de cancelamento) executa de forma idêntica em todos os validadores Besu.
+- **Consenso Clique PoA (3 Validadores):** garante continuidade operacional mesmo com a queda de 1 nó validador e impede que um nó com estado local adulterado corrompa os pares honestos.
+- **Reputação Imutável e Portátil:** registros em `VaiJuntoReputation` são estritamente *append-only* e ancorados no `identityHash` único do `IdentityRegistry`, impedindo apagamento de histórico na troca de empresa.
+- **Auditabilidade Independente:** qualquer auditor externo pode reconstruir extratos, eventos de escrow e histórico de reputação consultando diretamente o RPC de um nó da rede via `cmd/auditor`.
