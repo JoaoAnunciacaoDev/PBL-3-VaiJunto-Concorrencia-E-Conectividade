@@ -13,11 +13,11 @@ O sistema implementa um **consórcio descentralizado** formado por múltiplas em
 Cada empresa do consórcio executa um servidor Go completo e isolado pareado com seu próprio nó validador Hyperledger Besu:
 
 1. **Servidor da Empresa (`api-server`):**
-   - **Porta TCP (`:8080`, `:8082`, `:8084`):** atendimento a clientes de terminal (`api-client`).
-   - **Porta HTTP REST (`:8081`, `:8083`, `:8085`):** coordenação inter-servidores via Gin Gonic (`/internal/v1/...`).
+   - **Porta TCP (`:8080`):** atendimento a clientes de terminal (`api-client`).
+   - **Porta HTTP REST (`:8081`):** coordenação inter-servidores via Gin Gonic (`/internal/v1/...`).
    - **Estado Local Isolado + WAL + Locks TTL:** controle atômico de assentos via 2PC.
 2. **Nó Hyperledger Besu (`besu-a`, `besu-b`, `besu-c`):**
-   - **Portas JSON-RPC (`:8545`, `:8547`, `:8549`):** sincronização P2P de blocos e execução determinística na EVM.
+   - **JSON-RPC (`:8545`) e P2P (`:30303`):** sincronização de blocos Clique PoA e execução determinística na EVM.
 3. **Auditor Independente (`cmd/auditor`):**
    - Conecta diretamente via JSON-RPC a qualquer nó Besu sem depender dos servidores Go das empresas.
 
@@ -35,7 +35,7 @@ Cada empresa do consórcio executa um servidor Go completo e isolado pareado com
 |---|---|---|
 | **`VaiJuntoToken.sol`** | Token ERC-20 `VJT` em centavos | Previne gasto duplo nativamente na EVM (`transferFrom` verifica saldo). |
 | **`IdentityRegistry.sol`** | Vínculo `identityHash` → `wallet` | Impede recadastro com nova carteira para apagar histórico ao migrar de empresa (`updateCompany`). |
-| **`VaiJuntoEscrow.sol`** | Escrow e liquidação multitrecho | Trava `VJT` na reserva; libera pagamento aos motoristas ao concluir todos os trechos (`completeSegment`); aplica cancelamentos por faixa (`>24h` 100%, `2h–24h` 70%/30%, `<2h` retenção + `LATE_CANCELLATION`) e `reportNoShow`. |
+| **`VaiJuntoEscrow.sol`** | Escrow e liquidação multitrecho | Trava `VJT` na reserva; libera pagamento aos motoristas ao concluir todos os trechos (`completeSegment`); aplica cancelamentos por faixa (`>=24h` 100%, `2h–24h` 70%/30%, `<2h` retenção + `LATE_CANCELLATION`) e `reportNoShow`. |
 | **`VaiJuntoReputation.sol`** | Reputação *append-only* | Sem edição ou exclusão; valida participação real no `VaiJuntoEscrow`, bloqueia nota duplicada por `(itineraryId, segmentIndex, author)` e registra denúncias (`fileComplaint`). |
 
 ### Integração Atômica: `2PC PREPARE` ➔ `Escrow On-Chain` ➔ `2PC COMMIT`
@@ -77,7 +77,9 @@ Cada empresa do consórcio executa um servidor Go completo e isolado pareado com
 ├── scripts/
 │   ├── demo_resilience_and_tampering.ps1  # Demo queda + adulteração (Windows PowerShell)
 │   └── demo_resilience_and_tampering.sh   # Demo queda + adulteração (Linux/macOS Bash)
-└── tests/integration/          # Suíte E2E (2PC, crash WAL, segurança e fraudes blockchain)
+├── tests/integration/          # Suíte E2E (2PC, crash WAL, segurança e fraudes blockchain)
+├── PROTOCOL.md                 # Especificação das mensagens TCP/JSON
+└── REST_API.md                 # Especificação da API REST inter-servidores (2PC)
 ```
 
 ---
@@ -94,7 +96,7 @@ Cada empresa do consórcio executa um servidor Go completo e isolado pareado com
 
 ### 1. Subir a Stack Completa via Docker Compose
 
-O [docker-compose.yaml](file:///c:/Users/js528/Documents/GitHub/PBL-3-VaiJunto-Concorrencia-E-Conectividade/docker/docker-compose.yaml) sobe os 3 validadores Besu (`besu-a`, `besu-b`, `besu-c`), implanta os contratos (`deploy-contracts -skip-if-exists`), inicializa os 3 servidores de empresa (`empresa-a`, `empresa-b`, `empresa-c`) e executa o `seed` (incluindo mint de `50000` VJT = R$ 500,00 por passageiro):
+O [docker/docker-compose.yaml](docker/docker-compose.yaml) sobe os 3 validadores Besu (`besu-a`, `besu-b`, `besu-c`), implanta os contratos (`deploy-contracts -skip-if-exists`), inicializa os 3 servidores de empresa (`empresa-a`, `empresa-b`, `empresa-c`) e executa o `seed` (incluindo mint de `50000` VJT = R$ 500,00 por passageiro):
 
 ```bash
 # Construir imagens e subir toda a infraestrutura em segundo plano
@@ -136,6 +138,176 @@ Para derrubar os serviços e limpar volumes (reset completo da rede):
 docker compose -f docker/docker-compose.yaml down -v
 ```
 
+### 4. Execução Distribuída em Múltiplos PCs (`docker run`)
+
+Para rodar cada empresa + nó Besu em uma máquina física separada na rede local, **não é necessário alterar o código, o `genesis.json` nem as chaves** em `blockchain/nodes/`. Basta substituir `<IP_A>`, `<IP_B>` e `<IP_C>` pelos IPs reais dos 3 PCs e liberar no firewall as portas `8080`, `8081`, `8545` (TCP) e `30303` (TCP e UDP). *(Em PowerShell no Windows, substitua `\` por `` ` `` nas quebras de linha.)*
+
+#### Passo 1 — Construir a imagem em cada PC (na raiz do repositório)
+
+```bash
+docker build -t vaijunto:local -f docker/Dockerfile .
+```
+
+#### Passo 2 — Subir o nó Hyperledger Besu em cada PC
+
+**PC 1 (`besu-a`):**
+```bash
+docker run -d --name besu-a --restart unless-stopped \
+  -p 8545:8545 -p 30303:30303/tcp -p 30303:30303/udp \
+  -v "${PWD}/blockchain/genesis.json:/config/genesis.json:ro" \
+  -v "${PWD}/blockchain/nodes/node-a/key:/config/key:ro" \
+  -v besu-a-data:/var/lib/besu \
+  hyperledger/besu:24.10.0 \
+  --genesis-file=/config/genesis.json \
+  --data-path=/var/lib/besu \
+  --node-private-key-file=/config/key \
+  --sync-mode=FULL \
+  --rpc-http-enabled --rpc-http-host=0.0.0.0 --rpc-http-port=8545 \
+  --rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL \
+  --rpc-http-cors-origins="*" --host-allowlist="*" \
+  --min-gas-price=0 \
+  --p2p-host=<IP_A> --p2p-port=30303 \
+  --bootnodes="enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@<IP_B>:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@<IP_C>:30303"
+```
+
+**PC 2 (`besu-b`):**
+```bash
+docker run -d --name besu-b --restart unless-stopped \
+  -p 8545:8545 -p 30303:30303/tcp -p 30303:30303/udp \
+  -v "${PWD}/blockchain/genesis.json:/config/genesis.json:ro" \
+  -v "${PWD}/blockchain/nodes/node-b/key:/config/key:ro" \
+  -v besu-b-data:/var/lib/besu \
+  hyperledger/besu:24.10.0 \
+  --genesis-file=/config/genesis.json \
+  --data-path=/var/lib/besu \
+  --node-private-key-file=/config/key \
+  --sync-mode=FULL \
+  --rpc-http-enabled --rpc-http-host=0.0.0.0 --rpc-http-port=8545 \
+  --rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL \
+  --rpc-http-cors-origins="*" --host-allowlist="*" \
+  --min-gas-price=0 \
+  --p2p-host=<IP_B> --p2p-port=30303 \
+  --bootnodes="enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@<IP_A>:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@<IP_C>:30303"
+```
+
+**PC 3 (`besu-c`):**
+```bash
+docker run -d --name besu-c --restart unless-stopped \
+  -p 8545:8545 -p 30303:30303/tcp -p 30303:30303/udp \
+  -v "${PWD}/blockchain/genesis.json:/config/genesis.json:ro" \
+  -v "${PWD}/blockchain/nodes/node-c/key:/config/key:ro" \
+  -v besu-c-data:/var/lib/besu \
+  hyperledger/besu:24.10.0 \
+  --genesis-file=/config/genesis.json \
+  --data-path=/var/lib/besu \
+  --node-private-key-file=/config/key \
+  --sync-mode=FULL \
+  --rpc-http-enabled --rpc-http-host=0.0.0.0 --rpc-http-port=8545 \
+  --rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL \
+  --rpc-http-cors-origins="*" --host-allowlist="*" \
+  --min-gas-price=0 \
+  --p2p-host=<IP_C> --p2p-port=30303 \
+  --bootnodes="enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@<IP_A>:30303,enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@<IP_B>:30303"
+```
+
+Verifique se os 3 nós se enxergam (`net_peerCount` deve retornar `"0x2"`):
+```bash
+curl -s -X POST http://<IP_A>:8545 -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'
+```
+
+#### Passo 3 — Implantar os contratos (apenas 1 vez, no PC 1)
+
+```bash
+docker run --rm -u 0 \
+  -v "${PWD}/blockchain/nodes/node-a/key:/config/key:ro" \
+  -v "${PWD}/blockchain:/contracts" \
+  vaijunto:local \
+  /app/bin/deploy-contracts \
+  -rpc http://<IP_A>:8545 \
+  -key-file /config/key \
+  -out /contracts/contracts.json \
+  -skip-if-exists
+```
+> Partindo de volumes limpos (`besu-{a,b,c}-data`), o deploy a partir de `node-a/key` gera deterministicamente os mesmos endereços já presentes em `blockchain/contracts.json` nos 3 PCs. Caso faça redeploy em uma cadeia já usada, copie o `blockchain/contracts.json` atualizado para os outros PCs.
+
+#### Passo 4 — Subir os servidores `api-server` em cada PC
+
+**PC 1 (`empresa-a`):**
+```bash
+docker run -d --name empresa-a --restart unless-stopped \
+  -p 8080:8080 -p 8081:8081 \
+  -v empresa-a-storage:/app/storage \
+  -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
+  vaijunto:local \
+  /app/bin/api-server \
+  -company-id empresa-a \
+  -data-dir /app/storage/data \
+  -tcp-addr :8080 -http-addr :8081 \
+  -peers "empresa-b=http://<IP_B>:8081,empresa-c=http://<IP_C>:8081" \
+  -chain-rpc http://<IP_A>:8545 \
+  -contracts-file /contracts/contracts.json
+```
+
+**PC 2 (`empresa-b`):**
+```bash
+docker run -d --name empresa-b --restart unless-stopped \
+  -p 8080:8080 -p 8081:8081 \
+  -v empresa-b-storage:/app/storage \
+  -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
+  vaijunto:local \
+  /app/bin/api-server \
+  -company-id empresa-b \
+  -data-dir /app/storage/data \
+  -tcp-addr :8080 -http-addr :8081 \
+  -peers "empresa-a=http://<IP_A>:8081,empresa-c=http://<IP_C>:8081" \
+  -chain-rpc http://<IP_B>:8545 \
+  -contracts-file /contracts/contracts.json
+```
+
+**PC 3 (`empresa-c`):**
+```bash
+docker run -d --name empresa-c --restart unless-stopped \
+  -p 8080:8080 -p 8081:8081 \
+  -v empresa-c-storage:/app/storage \
+  -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
+  vaijunto:local \
+  /app/bin/api-server \
+  -company-id empresa-c \
+  -data-dir /app/storage/data \
+  -tcp-addr :8080 -http-addr :8081 \
+  -peers "empresa-a=http://<IP_A>:8081,empresa-b=http://<IP_B>:8081" \
+  -chain-rpc http://<IP_C>:8545 \
+  -contracts-file /contracts/contracts.json
+```
+
+#### Passo 5 — Seed, cliente interativo e auditor (de qualquer PC)
+
+```bash
+# Povoar contas, saldo inicial VJT e caronas (rodar 1 vez após os 3 servidores subirem)
+docker run --rm \
+  -v "${PWD}/blockchain/nodes/node-a/key:/config/key:ro" \
+  -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
+  vaijunto:local \
+  /app/bin/seed \
+  -servers="empresa-a=<IP_A>:8080,empresa-b=<IP_B>:8080,empresa-c=<IP_C>:8080" \
+  -chain-rpc http://<IP_A>:8545 \
+  -contracts-file /contracts/contracts.json \
+  -minter-key-file /config/key
+
+# Abrir cliente interativo conectado a qualquer empresa (ex.: PC 1)
+docker run -it --rm vaijunto:local /app/bin/api-client -addr <IP_A>:8080
+
+# Auditor independente consultando direto o nó Besu do PC 3 (sem passar pelas empresas)
+docker run --rm \
+  -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
+  vaijunto:local \
+  /app/bin/auditor \
+  -rpc http://<IP_C>:8545 \
+  -contracts-file /contracts/contracts.json \
+  status
+```
+
 ---
 
 ## Catálogo de Dados do Seed
@@ -143,12 +315,13 @@ docker compose -f docker/docker-compose.yaml down -v
 > O `cmd/seed` cria caronas para hoje (`D`) e amanhã (`D+1`) e distribui **50000 VJT (R$ 500,00)** para cada passageiro.
 
 - **Senha padrão das contas:** `12345678Abc#`
-- **Empresa A (`:8080`):** Passageira `alice@gmail.com` | Motorista `ana@empresa-a.com` (`ANA-1A01`)
-  - `Salvador -> Alagoinhas` e `Feira de Santana -> Salvador` (08:00, R$ 35,00)
-- **Empresa B (`:8082`):** Passageiro `beto@gmail.com` | Motorista `bruno@empresa-b.com` (`BRU-2B02`)
+- **Empresa A:** Passageira `alice@gmail.com` | Motorista `ana@empresa-a.com` (`ANA-1A01`)
+  - `Salvador -> Feira de Santana` (07:00, R$ 35,00) + `Feira de Santana -> Alagoinhas` (08:45, R$ 20,00)
+  - `Feira de Santana -> Salvador` (08:00, R$ 35,00)
+- **Empresa B:** Passageiro `beto@gmail.com` | Motorista `bruno@empresa-b.com` (`BRU-2B02`)
   - `Feira de Santana -> Lençóis` (09:00, R$ 65,00) e `Feira de Santana -> Salvador` (08:15, R$ 30,00)
-- **Empresa C (`:8084`):** Passageira `carla@gmail.com` | Motorista `carlos@empresa-c.com` (`CAR-3C03`)
-  - `Lençóis -> Vitória da Conquista` (14:00, R$ 55,00) e `Feira de Santana -> Salvador` (08:30, R$ 25,00)
+- **Empresa C:** Passageira `carla@gmail.com` | Motorista `carlos@empresa-c.com` (`CAR-3C03`)
+  - `Lençóis -> Vitória da Conquista` (14:00, R$ 55,00), `Feira de Santana -> Salvador` (08:30, R$ 25,00) e `Feira de Santana -> Salvador` (10:00, R$ 20,00 — 1 vaga)
 
 ---
 
