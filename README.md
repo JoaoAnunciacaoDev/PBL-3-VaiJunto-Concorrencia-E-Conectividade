@@ -211,8 +211,8 @@ docker run -d --name besu-a --restart unless-stopped \
   --rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL \
   --rpc-http-cors-origins="*" --host-allowlist="*" \
   --min-gas-price=0 \
-  --p2p-host=<IP_A> --p2p-port=30303 \
-  --bootnodes="enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@<IP_B>:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@<IP_C>:30303"
+  --p2p-host=172.16.103.12 --p2p-port=30303 \
+  --bootnodes="enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@172.16.103.11:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@172.16.103.10:30303"
 ```
 
 **PC 2 (`besu-b`):**
@@ -231,8 +231,8 @@ docker run -d --name besu-b --restart unless-stopped \
   --rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL \
   --rpc-http-cors-origins="*" --host-allowlist="*" \
   --min-gas-price=0 \
-  --p2p-host=<IP_B> --p2p-port=30303 \
-  --bootnodes="enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@<IP_A>:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@<IP_C>:30303"
+  --p2p-host=172.16.103.11 --p2p-port=30303 \
+  --bootnodes="enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@172.16.103.12:30303,enode://24c99c66229877b2881169f81272c514537726a858800127c6103bdc291ae1168da13949812074375be2c11802842df5dab56e16e839226dcc5f570645566b88@172.16.103.10:30303"
 ```
 
 **PC 3 (`besu-c`):**
@@ -251,13 +251,19 @@ docker run -d --name besu-c --restart unless-stopped \
   --rpc-http-api=ETH,NET,WEB3,CLIQUE,TXPOOL \
   --rpc-http-cors-origins="*" --host-allowlist="*" \
   --min-gas-price=0 \
-  --p2p-host=<IP_C> --p2p-port=30303 \
-  --bootnodes="enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@<IP_A>:30303,enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@<IP_B>:30303"
+  --p2p-host=172.16.103.10 --p2p-port=30303 \
+  --bootnodes="enode://f006819abed7f97e66676d3a9de41c3163b9ed9da4dad76d067e1db6f9d25346a77efe56a02d3d86e8d3f1dc31f44be482e4826e4fbb83a6d0bb89ed0162d5aa@172.16.103.12:30303,enode://687acd17428da117f061ce48f35a8fe0e82122866d2c6f1e64793985759d46a0fa8087395711ba4c545d4ca82c589a1b7dfe0c8326321986e3eb907a25c790f0@172.16.103.11:30303"
 ```
 
 Verifique se os 3 nós se enxergam (`net_peerCount` deve retornar `"0x2"`):
 ```bash
-curl -s -X POST http://<IP_A>:8545 -H "Content-Type: application/json" \
+curl -s -X POST http://172.16.103.12:8545 -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'
+
+curl -s -X POST http://172.16.103.11:8545 -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'
+
+curl -s -X POST http://172.16.103.10:8545 -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'
 ```
 
@@ -269,7 +275,7 @@ docker run --rm -u 0 \
   -v "${PWD}/blockchain:/contracts" \
   vaijunto:local \
   /app/bin/deploy-contracts \
-  -rpc http://<IP_A>:8545 \
+  -rpc http://172.16.103.12:8545 \
   -key-file /config/key \
   -out /contracts/contracts.json \
   -skip-if-exists
@@ -289,8 +295,8 @@ docker run -d --name empresa-a --restart unless-stopped \
   -company-id empresa-a \
   -data-dir /app/storage/data \
   -tcp-addr :8080 -http-addr :8081 \
-  -peers "empresa-b=http://<IP_B>:8081,empresa-c=http://<IP_C>:8081" \
-  -chain-rpc http://<IP_A>:8545 \
+  -peers "empresa-b=http://172.16.103.11:8081,empresa-c=http://172.16.103.10:8081" \
+  -chain-rpc http://172.16.103.12:8545 \
   -contracts-file /contracts/contracts.json
 ```
 
@@ -305,8 +311,8 @@ docker run -d --name empresa-b --restart unless-stopped \
   -company-id empresa-b \
   -data-dir /app/storage/data \
   -tcp-addr :8080 -http-addr :8081 \
-  -peers "empresa-a=http://<IP_A>:8081,empresa-c=http://<IP_C>:8081" \
-  -chain-rpc http://<IP_B>:8545 \
+  -peers "empresa-a=http://172.16.103.12:8081,empresa-c=http://172.16.103.10:8081" \
+  -chain-rpc http://172.16.103.11:8545 \
   -contracts-file /contracts/contracts.json
 ```
 
@@ -321,8 +327,8 @@ docker run -d --name empresa-c --restart unless-stopped \
   -company-id empresa-c \
   -data-dir /app/storage/data \
   -tcp-addr :8080 -http-addr :8081 \
-  -peers "empresa-a=http://<IP_A>:8081,empresa-b=http://<IP_B>:8081" \
-  -chain-rpc http://<IP_C>:8545 \
+  -peers "empresa-a=http://172.16.103.12:8081,empresa-b=http://172.16.103.11:8081" \
+  -chain-rpc http://172.16.103.10:8545 \
   -contracts-file /contracts/contracts.json
 ```
 
@@ -335,20 +341,20 @@ docker run --rm \
   -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
   vaijunto:local \
   /app/bin/seed \
-  -servers="empresa-a=<IP_A>:8080,empresa-b=<IP_B>:8080,empresa-c=<IP_C>:8080" \
-  -chain-rpc http://<IP_A>:8545 \
+  -servers="empresa-a=172.16.103.12:8080,empresa-b=172.16.103.11:8080,empresa-c=172.16.103.10:8080" \
+  -chain-rpc http://172.16.103.12:8545 \
   -contracts-file /contracts/contracts.json \
   -minter-key-file /config/key
 
 # Abrir cliente interativo conectado a qualquer empresa (ex.: PC 1)
-docker run -it --rm vaijunto:local /app/bin/api-client -addr <IP_A>:8080
+docker run -it --rm vaijunto:local /app/bin/api-client -addr 172.16.103.12:8080
 
 # Auditor independente consultando direto o nó Besu do PC 3 (sem passar pelas empresas)
 docker run --rm \
   -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
   vaijunto:local \
   /app/bin/auditor \
-  -rpc http://<IP_C>:8545 \
+  -rpc http://172.16.103.10:8545 \
   -contracts-file /contracts/contracts.json \
   status
 ```
