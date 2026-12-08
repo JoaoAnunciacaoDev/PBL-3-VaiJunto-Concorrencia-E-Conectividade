@@ -29,14 +29,36 @@ Cada empresa do consórcio executa um servidor Go completo e isolado pareado com
   [auditor] ──JSON-RPC (:8549)───────────► [Besu C] ◄────── P2P Clique PoA ──────► [Besu A / B]
 ```
 
+### Escolha da Plataforma e Tipo de Rede
+
+- **Por que Hyperledger Besu (EVM + Solidity) em vez de implementação própria:** o Besu é um cliente Ethereum corporativo auditado que já fornece rede P2P devp2p, consenso plugável (Clique PoA), armazenamento em Merkle Patricia Trie (RocksDB), execução determinística na EVM e interface JSON-RPC padronizada. Isso elimina riscos críticos de criptografia/consenso artesanal e permite concentrar as regras de negócio do consórcio em smart contracts auditáveis e testáveis com Foundry.
+- **Por que Rede Permissionada (e não pública):** o VaiJunto é um consórcio fechado entre empresas conhecidas (`empresa-a`, `empresa-b`, `empresa-c`). Uma rede permissionada garante **taxa de transação zero** (`zeroBaseFee: true` e `--min-gas-price=0`), tempo de bloco previsível (`2s`), governança restrita aos validadores autorizados no `genesis.json` e independência de criptomoedas voláteis ou congestionamento de redes públicas.
+
+### Consenso, Disponibilidade e Recuperação de Nós
+
+- **Mecanismo de Consenso (Clique PoA):** os 3 validadores (`besu-a`, `besu-b`, `besu-c`) registrados no `extraData` do [blockchain/genesis.json](blockchain/genesis.json) revezam a proposição de blocos a cada `2s` (*in-turn* com prioridade maior; *out-of-turn* com atraso controlado caso o validador da vez esteja ausente). A ordem das transações é definida de forma determinística pelo bloco selado e assinado pelo validador proponente, sendo validada e reexecutada por todos os demais nós.
+- **Tolerância a Falhas:** no Clique PoA com $N = 3$ validadores, o quórum de maioria simples é $\lfloor N/2 \rfloor + 1 = 2$. Portanto, **até 1 nó validador pode falhar ou ser interrompido** sem paralisar a produção de blocos nem a confirmação de transações.
+- **Retorno de um Nó:** quando o nó interrompido volta a operar, ele se reconecta automaticamente aos pares via `--bootnodes` (P2P `:30303`), baixa os blocos produzidos durante sua ausência (`--sync-mode=FULL`), valida assinaturas e hashes e reexecuta todas as transações na EVM até atingir o mesmo estado dos nós honestos.
+
+### Imutabilidade e Rejeição de Adulteração
+
+- **Garantias Criptográficas:** cada bloco referencia o hash do bloco anterior (`parentHash`) e consolida o estado global em uma **Merkle Patricia Trie** (`stateRoot`, `transactionsRoot`, `receiptsRoot`), além de conter a assinatura ECDSA do validador no cabeçalho Clique. Alterar qualquer transação, saldo ou avaliação antiga invalida o `stateRoot`, quebra a cadeia de `parentHash` e invalida a assinatura do bloco.
+- **Comportamento sob Adulteração:** se um nó corromper ou adulterar seu banco local (RocksDB), sua integridade local falha na inicialização e ele não consegue servir estado forjado; mesmo que um nó malicioso tente propagar um bloco adulterado pela rede P2P, os nós honestos validam o cabeçalho, a assinatura do validador e o `stateRoot` resultante e **rejeitam automaticamente o bloco sem intervenção manual**, mantendo o consórcio em operação contínua.
+
 ### Smart Contracts (`contracts/src/`)
 
 | Contrato | Responsabilidade | Garantias On-Chain |
 |---|---|---|
-| **`VaiJuntoToken.sol`** | Token ERC-20 `VJT` em centavos | Previne gasto duplo nativamente na EVM (`transferFrom` verifica saldo). |
-| **`IdentityRegistry.sol`** | Vínculo `identityHash` → `wallet` | Impede recadastro com nova carteira para apagar histórico ao migrar de empresa (`updateCompany`). |
-| **`VaiJuntoEscrow.sol`** | Escrow e liquidação multitrecho | Trava `VJT` na reserva; libera pagamento aos motoristas ao concluir todos os trechos (`completeSegment`); aplica cancelamentos por faixa (`>=24h` 100%, `2h–24h` 70%/30%, `<2h` retenção + `LATE_CANCELLATION`) e `reportNoShow`. |
+| **`VaiJuntoToken.sol`** | Token ERC-20 `VJT` em centavos (`decimals = 2`) | Modelo *Account-Based* (`balanceOf`); emissão controlada por `onlyMinter`; previne gasto duplo nativamente na EVM. |
+| **`IdentityRegistry.sol`** | Vínculo global `identityHash` → `wallet` | Garante unicidade entre documento/identidade e carteira; impede apagar histórico ao trocar de empresa (`updateCompany`). |
+| **`VaiJuntoEscrow.sol`** | Escrow e liquidação multitrecho | Trava `VJT` na reserva; liquida tudo-ou-nada aos motoristas ao concluir todos os trechos (`completeSegment`); aplica cancelamentos por faixa temporal (`block.timestamp`) e `reportNoShow`. |
 | **`VaiJuntoReputation.sol`** | Reputação *append-only* | Sem edição ou exclusão; valida participação real no `VaiJuntoEscrow`, bloqueia nota duplicada por `(itineraryId, segmentIndex, author)` e registra denúncias (`fileComplaint`). |
+
+### Moeda Digital (`VJT`), Modelo de Saldos e Prevenção de Gasto Duplo
+
+- **Emissão e Posse:** a moeda digital `VJT` (representada em centavos inteiros para evitar erros de ponto flutuante) é emitida pela função `mint(to, amount)` em `VaiJuntoToken.sol`, restrita ao modificador `onlyMinter` (no bootstrap/seed usa-se a chave de deploy; `setMinter` permite autorizar todas as empresas do consórcio sem centralização operacional). A posse e cada movimentação ficam registradas de forma imutável no estado do contrato e nos eventos `Transfer`.
+- **Modelo de Saldos:** adota-se o modelo **Account-Based** nativo da EVM (`mapping(address => uint256) balanceOf` + `nonce` sequencial por conta), adequado à integração direta com contratos inteligentes de escrow e reputação.
+- **Prevenção de Gasto Duplo:** todas as transações de uma mesma conta exigem `nonce` estritamente crescente e são executadas em ordem total e determinística dentro dos blocos. Ao tentar gastar os mesmos créditos em duas reservas simultâneas (mesmo em empresas diferentes), a primeira transação minerada debita `balanceOf[passenger]` via `transferFrom` e a segunda sofre `revert("Insufficient balance")` na EVM, disparando `2PC ABORT` no coordenador e preservando os assentos.
 
 ### Integração Atômica: `2PC PREPARE` ➔ `Escrow On-Chain` ➔ `2PC COMMIT`
 
@@ -44,7 +66,30 @@ Cada empresa do consórcio executa um servidor Go completo e isolado pareado com
 2. O coordenador trava os assentos remotos e locais na fase **`2PC PREPARE`** (`WAL: PREPARED`).
 3. O coordenador submete `signed_tx` ao nó Besu e aguarda a mineração do recibo na EVM:
    - Se a transação **reverter** (ex.: saldo insuficiente / tentativa de gasto duplo), executa **`2PC ABORT`** e libera todos os assentos imediatamente.
-   - Se **confirmar** (`status == 1`), grava `WAL: COMMITTED` com `fsync` e finaliza o **`2PC COMMIT`** nos participantes.
+   - Se **confirmar** (`status == 1`), os créditos ficam bloqueados no contrato `VaiJuntoEscrow`, o coordenador grava `WAL: COMMITTED` com `fsync` e finaliza o **`2PC COMMIT`** nos participantes.
+4. **Liberação Tudo-ou-Nada Entre Empresas:** à medida que cada motorista conclui seu trecho (`completeSegment`), o valor permanece retido no contrato. Somente quando `completedSegments == segmentCount` o contrato chama `_settleItinerary` e transfere, em uma única transação atômica da EVM, o valor de cada trecho diretamente à carteira de cada motorista (independentemente da empresa a que pertençam).
+
+### Regras de Cancelamento Aplicadas pela Rede
+
+As regras de devolução e retenção são executadas **exclusivamente pelo contrato `VaiJuntoEscrow.sol`** (e não pelo servidor da empresa que recebeu o pedido). Para decidir se o cancelamento está dentro do prazo sem depender do relógio local de nenhuma empresa, o contrato compara `earliestDeparture` com o **`block.timestamp` consensual** do bloco minerado (`timeLeft = earliestDeparture - block.timestamp`):
+- **`timeLeft >= 24h`:** devolução de **100%** ao passageiro.
+- **`2h <= timeLeft < 24h`:** devolução de **70%** ao passageiro e retenção de **30%** distribuída proporcionalmente aos motoristas de cada trecho.
+- **`timeLeft < 2h`:** retenção de **100%** para os motoristas e registro automático de `LATE_CANCELLATION` no `VaiJuntoReputation`.
+- **Cancelamento pelo motorista (`cancelByDriver`):** devolução de **100%** ao passageiro e registro automático de `DRIVER_CANCELLATION` contra o motorista.
+- **Ausência no embarque (`reportNoShow`):** remunera os motoristas dos trechos concluídos e do trecho com ausência, reembolsa os trechos futuros ao passageiro e registra `NO_SHOW` automaticamente.
+
+### Reputação Imutável e Portabilidade Entre Empresas
+
+- **Registro *Append-Only*:** avaliações (`PASSENGER_TO_DRIVER` e `DRIVER_TO_PASSENGER`), ausências (`NO_SHOW`), cancelamentos tardios (`LATE_CANCELLATION`), cancelamentos pelo motorista (`DRIVER_CANCELLATION`) e denúncias (`COMPLAINT`) são anexados permanentemente em `VaiJuntoReputation.sol`. Não existem funções de edição ou exclusão, impedindo qualquer empresa de ocultar ou alterar registros dos seus usuários.
+- **Migração de Empresa:** a reputação é indexada pela carteira do usuário (`address`), vinculada de forma única ao seu `identityHash` no `IdentityRegistry.sol`. Ao migrar de empresa (`updateCompany`), o usuário mantém a mesma carteira e **todo o seu histórico é preservado**; se tentar criar uma nova conta com outra carteira usando o mesmo `identityHash` para "limpar o passado", o contrato rejeita com `revert("Identity already registered")`.
+
+### Identidade, Chaves Privadas e Proteção Contra Falsificação
+
+- **Criação de Identidade e Custódia das Chaves:** ao cadastrar-se, o cliente gera localmente um par de chaves ECDSA (`secp256k1`) e salva a chave privada apenas no dispositivo do usuário em `~/.vaijunto/wallets/<email>.key` (permissão `0600`) — servidores de empresa nunca têm acesso à chave privada *(contas pré-povoadas pelo `seed` utilizam derivação determinística apenas para facilitar a demonstração)*. O cliente assina offline `IdentityRegistry.register(identityHash, companyId, role)` e `VaiJuntoToken.approve(escrow, max)`.
+- **Atribuição e Anti-Personificação:** toda transação de valor ou reputação é assinada offline (`signed_tx`) e validada via `ecrecover` na EVM (`msg.sender`):
+  - **Gastar créditos alheios:** bloqueado porque `createItinerary` debita exclusivamente `msg.sender`.
+  - **Reservar em nome de outro:** bloqueado porque `itinerary.passenger` é definido diretamente como `msg.sender`.
+  - **Avaliar ou denunciar se passando por outro participante:** `VaiJuntoReputation` consulta `VaiJuntoEscrow.getSegmentParticipation(itineraryId, segmentIndex)` e exige que `msg.sender` seja exatamente o `passenger` ou `driver` daquele trecho (com trecho concluído para avaliações), além de bloquear duplicidade via `recordedAction[actionKey]`.
 
 ---
 

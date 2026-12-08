@@ -86,7 +86,10 @@ func (s *Server) handleRateDriver(payload json.RawMessage, session *Session) pro
 		CreatedAt:     time.Now(),
 	}
 
-	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+	if s.chain != nil {
+		if strings.TrimSpace(dto.SignedTx) == "" {
+			return protocol.Response{Success: "error", Message: "Transação assinada da blockchain (signed_tx) é obrigatória para registrar avaliação."}
+		}
 		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
 			return protocol.Response{Success: "error", Message: "Falha ao registrar avaliação na blockchain: " + err.Error()}
 		}
@@ -167,13 +170,10 @@ func (s *Server) handleRatePassenger(payload json.RawMessage, session *Session) 
 		CreatedAt:     time.Now(),
 	}
 
-	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
-		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
-			return protocol.Response{Success: "error", Message: "Falha ao registrar avaliação na blockchain: " + err.Error()}
+	if s.chain != nil {
+		if strings.TrimSpace(dto.SignedTx) == "" {
+			return protocol.Response{Success: "error", Message: "Transação assinada da blockchain (signed_tx) é obrigatória para registrar avaliação."}
 		}
-	}
-
-	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
 		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
 			return protocol.Response{Success: "error", Message: "Falha ao registrar avaliação na blockchain: " + err.Error()}
 		}
@@ -230,7 +230,10 @@ func (s *Server) handleFileComplaint(payload json.RawMessage, session *Session) 
 		CreatedAt:     time.Now(),
 	}
 
-	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+	if s.chain != nil {
+		if strings.TrimSpace(dto.SignedTx) == "" {
+			return protocol.Response{Success: "error", Message: "Transação assinada da blockchain (signed_tx) é obrigatória para registrar denúncia."}
+		}
 		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
 			return protocol.Response{Success: "error", Message: "Falha ao registrar denúncia na blockchain: " + err.Error()}
 		}

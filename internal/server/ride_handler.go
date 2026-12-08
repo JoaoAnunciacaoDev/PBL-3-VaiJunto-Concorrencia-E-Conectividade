@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
@@ -296,7 +297,10 @@ func (s *Server) handleReportNoShow(payload json.RawMessage, session *Session) p
 		return protocol.Response{Success: "error", Message: "Ausência (No-show) já foi registrada para este passageiro nesta carona."}
 	}
 
-	if s.chain != nil && dto.SignedTx != "" {
+	if s.chain != nil {
+		if strings.TrimSpace(dto.SignedTx) == "" {
+			return protocol.Response{Success: "error", Message: "Transação assinada da blockchain (signed_tx) é obrigatória para registrar no-show."}
+		}
 		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
 			return protocol.Response{Success: "error", Message: "Falha ao registrar no-show na blockchain: " + err.Error()}
 		}

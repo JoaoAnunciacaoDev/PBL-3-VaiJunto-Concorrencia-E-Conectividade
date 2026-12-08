@@ -289,7 +289,10 @@ func (s *Server) handleCancelReservation(payload json.RawMessage, session *Sessi
 		}
 	}
 
-	if s.chain != nil && strings.TrimSpace(dto.SignedTx) != "" {
+	if s.chain != nil {
+		if strings.TrimSpace(dto.SignedTx) == "" {
+			return protocol.Response{Success: "error", Message: "Transação assinada da blockchain (signed_tx) é obrigatória para cancelar reserva."}
+		}
 		if _, err := s.sendChainTx(dto.SignedTx); err != nil {
 			return protocol.Response{Success: "error", Message: "Falha ao cancelar reserva na blockchain: " + err.Error()}
 		}
