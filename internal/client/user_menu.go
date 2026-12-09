@@ -20,7 +20,7 @@ func authenticatedMenu(tcpClient *TCPClient, input *bufio.Reader, output io.Writ
 		fmt.Fprintf(output, "\n=== Área de %s%s ===\n", user.Name, companyHeader)
 		if tcpClient.Wallet != nil {
 			if info, enabled, err := fetchChainInfo(tcpClient, tcpClient.Wallet.Address.Hex()); err == nil && enabled {
-				fmt.Fprintf(output, "Carteira: %s | Saldo VJT: %s\n", tcpClient.Wallet.Address.Hex(), formatCents(int(info.BalanceCents)))
+				fmt.Fprintf(output, "Saldo VJT: %s\n", formatCents(int(info.BalanceCents)))
 			}
 		}
 		fmt.Fprintln(output, "1 - Ver meu perfil")
@@ -108,13 +108,33 @@ func showMyProfile(tcpClient *TCPClient, output io.Writer) bool {
 		company = "Não informada"
 	}
 	fmt.Fprintf(output, "Nome: %s\nE-mail: %s\nPerfil: %s\nEmpresa: %s\n", user.Name, user.Email, profile, company)
+	if rep, ok := fetchMyReputationSilent(tcpClient, user.WalletAddress); ok {
+		fmt.Fprintf(output, "Nota média: %s\n", formatAverageScore(rep.AverageScore, rep.TotalRatings))
+	} else {
+		fmt.Fprintf(output, "Nota média: 5.00 / 5.00 (sem avaliações ainda)\n")
+	}
 	if user.WalletAddress != "" {
-		fmt.Fprintf(output, "Carteira: %s\n", user.WalletAddress)
 		if info, enabled, cErr := fetchChainInfo(tcpClient, user.WalletAddress); cErr == nil && enabled {
 			fmt.Fprintf(output, "Saldo VJT: %s\n", formatCents(int(info.BalanceCents)))
 		}
 	}
 	return true
+}
+
+func fetchMyReputationSilent(tcpClient *TCPClient, walletAddr string) (*models.UserReputation, bool) {
+	payload, _ := json.Marshal(protocol.GetUserReputationRequest{WalletAddress: walletAddr})
+	resp, err := tcpClient.Send(protocol.Request{
+		Action:  protocol.ActionGetUserReputation,
+		Payload: payload,
+	})
+	if err != nil || resp.Success != "success" {
+		return nil, false
+	}
+	var rep models.UserReputation
+	if err := json.Unmarshal(resp.Payload, &rep); err != nil {
+		return nil, false
+	}
+	return &rep, true
 }
 
 // logout envia uma solicitação de logout ao servidor e exibe a mensagem de resposta no terminal.

@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain/bindings"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/client"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/enum"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 var (
@@ -100,11 +102,23 @@ func main() {
 	}
 	fmt.Printf("====================================================================\n\n")
 
+	var seedErrors int
 	for _, d := range dates {
-		if len(targets) > 1 {
-			seedConsortium(targets, d)
+		if *serversFlag != "" || len(targets) > 1 {
+			seedErrors += seedConsortium(targets, d)
 		} else {
-			seedSingleServer(targets[0].address, d)
+			seedErrors += seedSingleServer(targets[0].address, d)
+		}
+	}
+
+	if seedErrors > 0 {
+		fmt.Printf("\n[!] Povoamento finalizado com %d erro(s). Verifique conectividade/firewall (porta 8080) e logs acima.\n", seedErrors)
+		os.Exit(1)
+	}
+
+	if seedChainClient != nil && seedMinter != nil && len(targets) >= 3 {
+		if err := seedInitialOnChainRatings(); err != nil {
+			fmt.Printf("  [!] Aviso ao semear avaliações iniciais na blockchain: %v\n", err)
 		}
 	}
 
@@ -181,26 +195,37 @@ func parseTargets(singleAddr, serversRaw string) []serverTarget {
 	return targets
 }
 
-func seedConsortium(targets []serverTarget, date time.Time) {
+func seedConsortium(targets []serverTarget, date time.Time) int {
+	errCount := 0
 	for _, target := range targets {
 		fmt.Printf("\n--- Populando %s em %s ---\n", target.companyID, target.address)
 
 		switch target.companyID {
 		case "empresa-a":
-			seedEmpresaA(target.address, date)
+			errCount += seedEmpresaA(target.address, date)
 		case "empresa-b":
-			seedEmpresaB(target.address, date)
+			errCount += seedEmpresaB(target.address, date)
 		case "empresa-c":
-			seedEmpresaC(target.address, date)
+			errCount += seedEmpresaC(target.address, date)
 		default:
 			// Servidor genérico
-			seedGeneric(target.address, target.companyID, date)
+			errCount += seedGeneric(target.address, target.companyID, date)
 		}
 	}
+	return errCount
 }
 
-func seedEmpresaA(address string, date time.Time) {
-	_ = registerUser(address, seedUser{name: "Alice Passageira", email: "alice@gmail.com", role: models.RolePassenger})
+func reportSeedErr(label string, err error) int {
+	if err == nil {
+		return 0
+	}
+	fmt.Printf("  [!] ERRO (%s): %v\n", label, err)
+	return 1
+}
+
+func seedEmpresaA(address string, date time.Time) int {
+	errCount := 0
+	errCount += reportSeedErr("empresa-a/alice", registerUser(address, "empresa-a", seedUser{name: "Alice Passageira", email: "alice@gmail.com", role: models.RolePassenger}))
 
 	ana := seedUser{name: "Ana Motorista", email: "ana@empresa-a.com", role: models.RoleDriver}
 	anaVeh := protocol.CreateVehicleRequest{Plate: "ANA-1A01", Model: "Corolla", Color: "Branco", SeatCapacity: 50}
@@ -217,7 +242,7 @@ func seedEmpresaA(address string, date time.Time) {
 			{Origin: enum.FeiraDeSantana, Destination: enum.Alagoinhas, DepartureAt: depFeira1, ArrivalAt: arrAla1, PriceCents: 2000, AvailableSeats: 50},
 		},
 	}
-	_ = seedDriver(address, ana, anaVeh, ride1)
+	errCount += reportSeedErr("empresa-a/ana-ride1", seedDriver(address, "empresa-a", ana, anaVeh, ride1))
 
 	// Carona 2 (Concorrente direta Feira -> Salvador): R$ 35,00
 	dep2 := time.Date(date.Year(), date.Month(), date.Day(), 8, 0, 0, 0, time.Local)
@@ -228,11 +253,13 @@ func seedEmpresaA(address string, date time.Time) {
 			{Origin: enum.FeiraDeSantana, Destination: enum.Salvador, DepartureAt: dep2, ArrivalAt: arr2, PriceCents: 3500, AvailableSeats: 50},
 		},
 	}
-	_ = ensureRideOnAddress(address, ana, ride2)
+	errCount += reportSeedErr("empresa-a/ana-ride2", ensureRideOnAddress(address, ana, ride2))
+	return errCount
 }
 
-func seedEmpresaB(address string, date time.Time) {
-	_ = registerUser(address, seedUser{name: "Beto Passageiro", email: "beto@gmail.com", role: models.RolePassenger})
+func seedEmpresaB(address string, date time.Time) int {
+	errCount := 0
+	errCount += reportSeedErr("empresa-b/beto", registerUser(address, "empresa-b", seedUser{name: "Beto Passageiro", email: "beto@gmail.com", role: models.RolePassenger}))
 
 	bruno := seedUser{name: "Bruno Motorista", email: "bruno@empresa-b.com", role: models.RoleDriver}
 	brunoVeh := protocol.CreateVehicleRequest{Plate: "BRU-2B02", Model: "Civic", Color: "Prata", SeatCapacity: 50}
@@ -246,7 +273,7 @@ func seedEmpresaB(address string, date time.Time) {
 			{Origin: enum.FeiraDeSantana, Destination: enum.Lencois, DepartureAt: dep1, ArrivalAt: arrLencois1, PriceCents: 6500, AvailableSeats: 50},
 		},
 	}
-	_ = seedDriver(address, bruno, brunoVeh, ride1)
+	errCount += reportSeedErr("empresa-b/bruno-ride1", seedDriver(address, "empresa-b", bruno, brunoVeh, ride1))
 
 	// Carona 2 (Concorrente direta Feira -> Salvador): R$ 30,00 (mais barata que a Empresa A!)
 	dep2 := time.Date(date.Year(), date.Month(), date.Day(), 8, 15, 0, 0, time.Local)
@@ -257,11 +284,13 @@ func seedEmpresaB(address string, date time.Time) {
 			{Origin: enum.FeiraDeSantana, Destination: enum.Salvador, DepartureAt: dep2, ArrivalAt: arr2, PriceCents: 3000, AvailableSeats: 50},
 		},
 	}
-	_ = ensureRideOnAddress(address, bruno, ride2)
+	errCount += reportSeedErr("empresa-b/bruno-ride2", ensureRideOnAddress(address, bruno, ride2))
+	return errCount
 }
 
-func seedEmpresaC(address string, date time.Time) {
-	_ = registerUser(address, seedUser{name: "Carla Passageira", email: "carla@gmail.com", role: models.RolePassenger})
+func seedEmpresaC(address string, date time.Time) int {
+	errCount := 0
+	errCount += reportSeedErr("empresa-c/carla", registerUser(address, "empresa-c", seedUser{name: "Carla Passageira", email: "carla@gmail.com", role: models.RolePassenger}))
 
 	carlos := seedUser{name: "Carlos Motorista", email: "carlos@empresa-c.com", role: models.RoleDriver}
 	carlosVeh := protocol.CreateVehicleRequest{Plate: "CAR-3C03", Model: "Renegade", Color: "Preto", SeatCapacity: 50}
@@ -275,7 +304,7 @@ func seedEmpresaC(address string, date time.Time) {
 			{Origin: enum.Lencois, Destination: enum.VitoriaDaConquista, DepartureAt: dep1, ArrivalAt: arrVitoria1, PriceCents: 5500, AvailableSeats: 50},
 		},
 	}
-	_ = seedDriver(address, carlos, carlosVeh, ride1)
+	errCount += reportSeedErr("empresa-c/carlos-ride1", seedDriver(address, "empresa-c", carlos, carlosVeh, ride1))
 
 	// Carona 2 (Concorrente direta Feira -> Salvador): R$ 25,00 (a mais barata do consórcio!)
 	dep2 := time.Date(date.Year(), date.Month(), date.Day(), 8, 30, 0, 0, time.Local)
@@ -287,7 +316,7 @@ func seedEmpresaC(address string, date time.Time) {
 		},
 	}
 
-	_ = ensureRideOnAddress(address, carlos, ride2)
+	errCount += reportSeedErr("empresa-c/carlos-ride2", ensureRideOnAddress(address, carlos, ride2))
 
 	// Carona 3 (Teste de ABORT): somente uma vaga disponível
 	dep3 := time.Date(date.Year(), date.Month(), date.Day(), 10, 0, 0, 0, time.Local)
@@ -307,10 +336,11 @@ func seedEmpresaC(address string, date time.Time) {
 		},
 	}
 
-	_ = ensureRideOnAddress(address, carlos, ride3)
+	errCount += reportSeedErr("empresa-c/carlos-ride3", ensureRideOnAddress(address, carlos, ride3))
+	return errCount
 }
 
-func seedGeneric(address, compID string, date time.Time) {
+func seedGeneric(address, compID string, date time.Time) int {
 	drv := seedUser{name: fmt.Sprintf("Motorista %s", compID), email: fmt.Sprintf("driver@%s.test", compID), role: models.RoleDriver}
 	veh := protocol.CreateVehicleRequest{Plate: "GEN-9999", Model: "Sedan", Color: "Cinza", SeatCapacity: 50}
 	dep := time.Date(date.Year(), date.Month(), date.Day(), 8, 0, 0, 0, time.Local)
@@ -321,11 +351,12 @@ func seedGeneric(address, compID string, date time.Time) {
 			{Origin: enum.FeiraDeSantana, Destination: enum.Salvador, DepartureAt: dep, ArrivalAt: arr, PriceCents: 3000, AvailableSeats: 50},
 		},
 	}
-	_ = seedDriver(address, drv, veh, ride)
+	return reportSeedErr(compID+"/driver", seedDriver(address, compID, drv, veh, ride))
 }
 
-func seedSingleServer(address string, date time.Time) {
+func seedSingleServer(address string, date time.Time) int {
 	fmt.Printf("Populando servidor unico em %s...\n", address)
+	errCount := 0
 	drivers := []seedUser{
 		{name: "Ana Motorista", email: "ana@gmail.com", role: models.RoleDriver},
 		{name: "Bruno Motorista", email: "bruno@gmail.com", role: models.RoleDriver},
@@ -336,20 +367,36 @@ func seedSingleServer(address string, date time.Time) {
 	}
 
 	for _, p := range passengers {
-		_ = registerUser(address, p)
+		errCount += reportSeedErr("single/"+p.email, registerUser(address, "empresa-a", p))
 	}
 
-	_ = seedDriver(address, drivers[0], protocol.CreateVehicleRequest{
+	errCount += reportSeedErr("single/ana", seedDriver(address, "empresa-a", drivers[0], protocol.CreateVehicleRequest{
 		Plate: "ANA-2026", Model: "Hatch", Color: "Azul", SeatCapacity: 50,
-	}, anaRide(date))
+	}, anaRide(date)))
 
-	_ = seedDriver(address, drivers[1], protocol.CreateVehicleRequest{
+	errCount += reportSeedErr("single/bruno", seedDriver(address, "empresa-a", drivers[1], protocol.CreateVehicleRequest{
 		Plate: "BRU-2026", Model: "Sedan", Color: "Prata", SeatCapacity: 50,
-	}, brunoRide(date))
+	}, brunoRide(date)))
+	return errCount
 }
 
-func registerUser(address string, user seedUser) error {
-	tcpClient, err := client.Dial(address)
+func dialWithRetry(address string) (*client.TCPClient, error) {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		c, err := client.Dial(address)
+		if err == nil {
+			return c, nil
+		}
+		lastErr = err
+		if attempt < 3 {
+			time.Sleep(time.Second)
+		}
+	}
+	return nil, lastErr
+}
+
+func registerUser(address, defaultCompanyID string, user seedUser) error {
+	tcpClient, err := dialWithRetry(address)
 	if err != nil {
 		return fmt.Errorf("conectar para cadastrar %s em %s: %w", user.email, address, err)
 	}
@@ -374,64 +421,198 @@ func registerUser(address string, user seedUser) error {
 	if err != nil {
 		return fmt.Errorf("cadastrar %s: %w", user.email, err)
 	}
-	companyID := "empresa-a"
+	companyID := defaultCompanyID
+	if companyID == "" {
+		companyID = "empresa-a"
+	}
 	if response.Success == "success" {
 		var u protocol.UserResponse
 		if json.Unmarshal(response.Payload, &u) == nil && u.CompanyID != "" {
 			companyID = u.CompanyID
 		}
-		fmt.Printf("  [+] Conta criada: %s (carteira=%s)\n", user.email, walletAddr)
+		fmt.Printf("  [+] Conta criada: %s (empresa=%s, carteira=%s)\n", user.email, companyID, walletAddr)
 	} else {
 		fmt.Printf("  [~] Conta mantida: %s (%s)\n", user.email, response.Message)
 	}
 
-	ensureUserOnChain(user, companyID, w)
-	return nil
+	return ensureUserOnChain(user, companyID, w)
 }
 
-func ensureUserOnChain(user seedUser, companyID string, w *chain.Wallet) {
+func ensureUserOnChain(user seedUser, companyID string, w *chain.Wallet) error {
 	if seedChainClient == nil || w == nil || seedChainSet[user.email] {
-		return
+		return nil
 	}
 	seedChainSet[user.email] = true
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	registered, err := seedChainClient.Identity.IsRegistered(&bind.CallOpts{Context: ctx}, w.Address)
-	if err == nil && !registered {
+	if err != nil {
+		return fmt.Errorf("consultar identidade on-chain de %s: %w", user.email, err)
+	}
+	if !registered {
 		var roleCode uint8 = 1
 		if user.role == models.RoleDriver {
 			roleCode = 2
 		}
-		nonce, _ := seedChainClient.PendingNonce(ctx, w.Address)
-		if regTx, _, sErr := chain.SignRegisterIdentity(w, seedChainClient.Addresses.ChainID, nonce, seedChainClient.Addresses.IdentityAddr(), chain.IdentityHash(user.email), companyID, roleCode); sErr == nil {
-			_, _ = seedChainClient.SendRawTxAndWait(ctx, regTx)
+		nonce, nErr := seedChainClient.PendingNonce(ctx, w.Address)
+		if nErr != nil {
+			return fmt.Errorf("obter nonce on-chain de %s: %w", user.email, nErr)
 		}
+		regTx, _, sErr := chain.SignRegisterIdentity(w, seedChainClient.Addresses.ChainID, nonce, seedChainClient.Addresses.IdentityAddr(), chain.IdentityHash(user.email), companyID, roleCode)
+		if sErr != nil {
+			return fmt.Errorf("assinar registro on-chain de %s: %w", user.email, sErr)
+		}
+		if _, err := seedChainClient.SendRawTxAndWait(ctx, regTx); err != nil {
+			return fmt.Errorf("registrar identidade on-chain de %s: %w", user.email, err)
+		}
+
 		maxApprove := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
-		if appTx, _, sErr := chain.SignApproveToken(w, seedChainClient.Addresses.ChainID, nonce+1, seedChainClient.Addresses.TokenAddr(), seedChainClient.Addresses.EscrowAddr(), maxApprove); sErr == nil {
-			_, _ = seedChainClient.SendRawTxAndWait(ctx, appTx)
+		appNonce, nErr := seedChainClient.PendingNonce(ctx, w.Address)
+		if nErr != nil {
+			appNonce = nonce + 1
+		}
+		appTx, _, sErr := chain.SignApproveToken(w, seedChainClient.Addresses.ChainID, appNonce, seedChainClient.Addresses.TokenAddr(), seedChainClient.Addresses.EscrowAddr(), maxApprove)
+		if sErr != nil {
+			return fmt.Errorf("assinar approve de %s: %w", user.email, sErr)
+		}
+		if _, err := seedChainClient.SendRawTxAndWait(ctx, appTx); err != nil {
+			return fmt.Errorf("aprovar escrow on-chain de %s: %w", user.email, err)
 		}
 	}
 
 	if user.role == models.RolePassenger && seedMinter != nil {
 		bal, bErr := seedChainClient.BalanceOf(ctx, w.Address)
-		if bErr == nil && bal.Sign() == 0 {
-			if _, mErr := seedChainClient.MintTokens(ctx, seedMinter, w.Address, big.NewInt(50000)); mErr == nil {
-				fmt.Printf("  [$] Mint inicial de 50000 VJT (R$ 500,00) para %s (%s)\n", user.email, w.Address.Hex())
+		if bErr != nil {
+			return fmt.Errorf("consultar saldo VJT de %s: %w", user.email, bErr)
+		}
+		if bal.Sign() == 0 {
+			if _, mErr := seedChainClient.MintTokens(ctx, seedMinter, w.Address, big.NewInt(50000)); mErr != nil {
+				return fmt.Errorf("mintar VJT para %s: %w", user.email, mErr)
 			}
+			fmt.Printf("  [$] Mint inicial de 50000 VJT (R$ 500,00) para %s (%s)\n", user.email, w.Address.Hex())
 		}
 	}
+	return nil
 }
 
-func seedDriver(address string, driver seedUser, vehicle protocol.CreateVehicleRequest, ride protocol.CreateRideRequest) error {
-	if err := registerUser(address, driver); err != nil {
+// seedInitialOnChainRatings registra uma viagem histórica concluída na blockchain
+// para que motoristas e passageira do seed já iniciem com notas reais e auditáveis.
+func seedInitialOnChainRatings() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	itinID := chain.IdentityHash("vaijunto-seed-initial-trip-v1")
+	existing, err := seedChainClient.GetItinerary(ctx, itinID)
+	if err != nil {
+		return err
+	}
+	if existing.Status != 0 {
+		return nil
+	}
+
+	wAlice, err := chain.DeterministicWallet("alice@gmail.com")
+	if err != nil {
+		return err
+	}
+	wAna, err := chain.DeterministicWallet("ana@empresa-a.com")
+	if err != nil {
+		return err
+	}
+	wBruno, err := chain.DeterministicWallet("bruno@empresa-b.com")
+	if err != nil {
+		return err
+	}
+	wCarlos, err := chain.DeterministicWallet("carlos@empresa-c.com")
+	if err != nil {
 		return err
 	}
 
-	tcpClient, err := client.Dial(address)
+	// Mint auxiliar de 300 centavos (3 trechos x R$ 1,00) para preservar o saldo de R$ 500,00 da Alice.
+	if _, err := seedChainClient.MintTokens(ctx, seedMinter, wAlice.Address, big.NewInt(300)); err != nil {
+		return fmt.Errorf("mint auxiliar: %w", err)
+	}
+
+	dep := big.NewInt(time.Now().Add(-24 * time.Hour).Unix())
+	segs := []bindings.VaiJuntoEscrowSegmentInput{
+		{SegmentId: chain.IdentityHash("seed-seg-0"), Driver: wAna.Address, Company: common.Address{}, PriceCents: big.NewInt(100), DepartureAt: dep},
+		{SegmentId: chain.IdentityHash("seed-seg-1"), Driver: wBruno.Address, Company: common.Address{}, PriceCents: big.NewInt(100), DepartureAt: dep},
+		{SegmentId: chain.IdentityHash("seed-seg-2"), Driver: wCarlos.Address, Company: common.Address{}, PriceCents: big.NewInt(100), DepartureAt: dep},
+	}
+
+	sendSigned := func(w *chain.Wallet, build func(nonce uint64) (string, error)) error {
+		nonce, nErr := seedChainClient.PendingNonce(ctx, w.Address)
+		if nErr != nil {
+			return nErr
+		}
+		raw, bErr := build(nonce)
+		if bErr != nil {
+			return bErr
+		}
+		_, sErr := seedChainClient.SendRawTxAndWait(ctx, raw)
+		return sErr
+	}
+
+	chainID := seedChainClient.Addresses.ChainID
+	escrowAddr := seedChainClient.Addresses.EscrowAddr()
+	repAddr := seedChainClient.Addresses.ReputationAddr()
+
+	if err := sendSigned(wAlice, func(n uint64) (string, error) {
+		raw, _, e := chain.SignCreateItinerary(wAlice, chainID, n, escrowAddr, itinID, segs)
+		return raw, e
+	}); err != nil {
+		return fmt.Errorf("createItinerary seed: %w", err)
+	}
+
+	drivers := []*chain.Wallet{wAna, wBruno, wCarlos}
+	for idx, dw := range drivers {
+		segIdx := big.NewInt(int64(idx))
+		if err := sendSigned(dw, func(n uint64) (string, error) {
+			raw, _, e := chain.SignCompleteSegment(dw, chainID, n, escrowAddr, itinID, segIdx)
+			return raw, e
+		}); err != nil {
+			return fmt.Errorf("completeSegment %d: %w", idx, err)
+		}
+	}
+
+	driverRatings := []struct {
+		segIdx  int64
+		score   uint8
+		comment string
+	}{
+		{0, 5, "Viagem pontual e motorista muito atenciosa."},
+		{1, 4, "Ótima carona até Lençóis, carro confortável."},
+		{2, 5, "Excelente condução e chegada no horário."},
+	}
+	for _, r := range driverRatings {
+		if err := sendSigned(wAlice, func(n uint64) (string, error) {
+			raw, _, e := chain.SignRateDriver(wAlice, chainID, n, repAddr, itinID, big.NewInt(r.segIdx), r.score, r.comment)
+			return raw, e
+		}); err != nil {
+			return fmt.Errorf("rateDriver seg %d: %w", r.segIdx, err)
+		}
+	}
+
+	if err := sendSigned(wAna, func(n uint64) (string, error) {
+		raw, _, e := chain.SignRatePassenger(wAna, chainID, n, repAddr, itinID, big.NewInt(0), 5, "Passageira pontual e educada.")
+		return raw, e
+	}); err != nil {
+		return fmt.Errorf("ratePassenger: %w", err)
+	}
+
+	fmt.Println("\n[+] Avaliações iniciais registradas na blockchain (Ana: 5.0, Bruno: 4.0, Carlos: 5.0, Alice: 5.0).")
+	return nil
+}
+
+func seedDriver(address, companyID string, driver seedUser, vehicle protocol.CreateVehicleRequest, ride protocol.CreateRideRequest) error {
+	if err := registerUser(address, companyID, driver); err != nil {
+		return err
+	}
+
+	tcpClient, err := dialWithRetry(address)
 	if err != nil {
-		return fmt.Errorf("conectar para preparar motorista %s: %w", driver.email, err)
+		return fmt.Errorf("conectar para preparar motorista %s em %s: %w", driver.email, address, err)
 	}
 	defer tcpClient.Close()
 
@@ -452,9 +633,9 @@ func seedDriver(address string, driver seedUser, vehicle protocol.CreateVehicleR
 }
 
 func ensureRideOnAddress(address string, driver seedUser, ride protocol.CreateRideRequest) error {
-	tcpClient, err := client.Dial(address)
+	tcpClient, err := dialWithRetry(address)
 	if err != nil {
-		return err
+		return fmt.Errorf("conectar para publicar carona de %s em %s: %w", driver.email, address, err)
 	}
 	defer tcpClient.Close()
 

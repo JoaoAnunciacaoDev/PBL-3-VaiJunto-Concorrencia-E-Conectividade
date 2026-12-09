@@ -137,8 +137,8 @@ func finishSegment(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) 
 	for index, r := range activeRides {
 		orig := r.Segments[0].Origin.String()
 		dest := r.Segments[len(r.Segments)-1].Destination.String()
-		fmt.Fprintf(output, "%d - %s → %s | Status: %s (%d trecho(s))\n",
-			index+1, orig, dest, r.GetStatus(), len(r.Segments))
+		fmt.Fprintf(output, "%d - %s → %s | Saída: %s | Status: %s (%d trecho(s))\n",
+			index+1, orig, dest, r.DepartureAt.Format(rideDateTimeLayout), rideStatusLabel(r.GetStatus()), len(r.Segments))
 	}
 
 	choice, ok := chooseNumber(input, output, "Escolha a carona ou 0 para voltar: ", len(activeRides))
@@ -215,11 +215,12 @@ func reportNoShow(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) b
 		return true
 	}
 
-	fmt.Fprintln(output, "\n=== Reportar Ausência (No-Show) ===")
+	fmt.Fprintln(output, "\n=== Reportar Ausência no Embarque ===")
 	for index, r := range activeRides {
 		orig := r.Segments[0].Origin.String()
 		dest := r.Segments[len(r.Segments)-1].Destination.String()
-		fmt.Fprintf(output, "%d - %s → %s | Status: %s\n", index+1, orig, dest, r.GetStatus())
+		fmt.Fprintf(output, "%d - %s → %s | Saída: %s | Status: %s\n",
+			index+1, orig, dest, r.DepartureAt.Format(rideDateTimeLayout), rideStatusLabel(r.GetStatus()))
 	}
 
 	choice, ok := chooseNumber(input, output, "Escolha a carona ou 0 para voltar: ", len(activeRides))
@@ -260,7 +261,7 @@ func reportNoShow(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) b
 
 	signedTx, err := signReportNoShowTx(tcpClient, selectedPax.ReservationID, selectedPax.SegmentIndex, comment)
 	if err != nil {
-		fmt.Fprintf(output, "Erro ao assinar no-show na blockchain: %v\n", err)
+		fmt.Fprintf(output, "Erro ao assinar ausência na blockchain: %v\n", err)
 		return true
 	}
 
@@ -636,20 +637,19 @@ func fileDriverComplaint(tcpClient *TCPClient, input *bufio.Reader, output io.Wr
 
 func viewReputation(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) bool {
 	fmt.Fprintln(output, "\n=== Consulta de Reputação e Histórico ===")
-	targetIDStr, err := readLine(input, output, "UUID do usuário (deixe vazio para ver a sua): ")
+	targetStr, err := readLine(input, output, "CPF, e-mail ou identificador do usuário (deixe vazio para ver a sua): ")
 	if err != nil {
 		return true
 	}
 
 	var req protocol.GetUserReputationRequest
-	targetIDStr = strings.TrimSpace(targetIDStr)
-	if targetIDStr != "" {
-		parsed, pErr := uuid.Parse(targetIDStr)
-		if pErr != nil {
-			fmt.Fprintln(output, "UUID inválido.")
-			return true
+	targetStr = strings.TrimSpace(targetStr)
+	if targetStr != "" {
+		if parsed, pErr := uuid.Parse(targetStr); pErr == nil {
+			req.UserID = parsed
+		} else {
+			req.Identifier = targetStr
 		}
-		req.UserID = parsed
 	} else if tcpClient.Wallet != nil {
 		req.WalletAddress = tcpClient.Wallet.Address.Hex()
 	}
@@ -675,9 +675,16 @@ func viewReputation(tcpClient *TCPClient, input *bufio.Reader, output io.Writer)
 		return true
 	}
 
-	fmt.Fprintf(output, "\n--- Reputação de: %s (%s) ---\n", rep.UserName, rep.UserID)
-	fmt.Fprintf(output, "Média de Avaliações: %.2f / 5.0 (Total: %d)\n", rep.AverageScore, rep.TotalRatings)
-	fmt.Fprintf(output, "Ocorrências de No-Show: %d\n", rep.NoShowCount)
+	displayName := rep.UserName
+	if strings.TrimSpace(displayName) == "" {
+		displayName = targetStr
+	}
+	if displayName == "" {
+		displayName = "Usuário"
+	}
+	fmt.Fprintf(output, "\n--- Reputação de: %s ---\n", displayName)
+	fmt.Fprintf(output, "Nota Média: %s\n", formatAverageScore(rep.AverageScore, rep.TotalRatings))
+	fmt.Fprintf(output, "Ausências no Embarque: %d\n", rep.NoShowCount)
 	fmt.Fprintf(output, "Cancelamentos Tardios: %d\n", rep.LateCancelledCount)
 	fmt.Fprintf(output, "Denúncias Recebidas: %d\n", rep.ComplaintCount)
 	fmt.Fprintf(output, "Cancelamentos de Carona (Motorista): %d\n", rep.DriverCancelledCount)
@@ -686,8 +693,8 @@ func viewReputation(tcpClient *TCPClient, input *bufio.Reader, output io.Writer)
 		fmt.Fprintln(output, "\nHistórico de Registros:")
 		for idx, r := range rep.Ratings {
 			scoreStr := ratingEntryLabel(r)
-			fmt.Fprintf(output, "  %d. %s por %s | %s\n     \"%s\" (%s)\n",
-				idx+1, r.Type, r.AuthorName, scoreStr, r.Comment, r.CreatedAt.Format("02/01/2006 15:04"))
+			fmt.Fprintf(output, "  %d. %s | %s\n     \"%s\" (%s)\n",
+				idx+1, ratingTypeLabel(r.Type), scoreStr, r.Comment, r.CreatedAt.Format("02/01/2006 15:04"))
 		}
 	} else {
 		fmt.Fprintln(output, "\nNenhum registro de avaliação até o momento.")
@@ -696,10 +703,36 @@ func viewReputation(tcpClient *TCPClient, input *bufio.Reader, output io.Writer)
 	return true
 }
 
+func formatAverageScore(avg float64, total int) string {
+	if total <= 0 {
+		return "5.00 / 5.00 (sem avaliações ainda)"
+	}
+	return fmt.Sprintf("%.2f / 5.00 (%d avaliação(ões))", avg, total)
+}
+
+func ratingTypeLabel(t models.RatingType) string {
+	switch t {
+	case models.RatingTypePassengerToDriver:
+		return "Avaliação de Passageiro"
+	case models.RatingTypeDriverToPassenger:
+		return "Avaliação de Motorista"
+	case models.RatingTypeNoShow:
+		return "Ausência no Embarque"
+	case models.RatingTypeLateCancellation:
+		return "Cancelamento Tardio"
+	case models.RatingTypeComplaint:
+		return "Denúncia"
+	case models.RatingTypeDriverCancellation:
+		return "Cancelamento pelo Motorista"
+	default:
+		return string(t)
+	}
+}
+
 func ratingEntryLabel(r models.Rating) string {
 	switch r.Type {
 	case models.RatingTypeNoShow:
-		return "[OCORRÊNCIA NO-SHOW]"
+		return "[AUSÊNCIA NO EMBARQUE]"
 	case models.RatingTypeLateCancellation:
 		return "[CANCELAMENTO TARDIO]"
 	case models.RatingTypeComplaint:
@@ -707,7 +740,7 @@ func ratingEntryLabel(r models.Rating) string {
 	case models.RatingTypeDriverCancellation:
 		return "[CANCELAMENTO DE CARONA]"
 	default:
-		return fmt.Sprintf("%d/5", r.Score)
+		return fmt.Sprintf("Nota %d/5", r.Score)
 	}
 }
 
@@ -730,7 +763,7 @@ func formatPassengerLabel(p protocol.UserResponse) string {
 		label += fmt.Sprintf(" [%s]", p.CompanyID)
 	}
 	if p.NoShow {
-		label += " [NO-SHOW]"
+		label += " [AUSENTE]"
 	}
 	return label
 }

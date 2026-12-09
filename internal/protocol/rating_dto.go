@@ -34,4 +34,5 @@ type FileComplaintRequest struct {
 type GetUserReputationRequest struct {
 	UserID        uuid.UUID `json:"user_id"`
 	WalletAddress string    `json:"wallet_address,omitempty"`
+	Identifier    string    `json:"identifier,omitempty"`
 }

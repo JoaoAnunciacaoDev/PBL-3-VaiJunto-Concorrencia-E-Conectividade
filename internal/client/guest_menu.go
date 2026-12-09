@@ -88,12 +88,15 @@ func registerUser(tcpClient *TCPClient, input *bufio.Reader, output io.Writer, o
 		return true
 	}
 
-	docID, err := readLine(input, output, "CPF/Documento único p/ identidade global (deixe vazio p/ usar e-mail): ")
+	cpfRaw, err := readLine(input, output, "CPF (11 dígitos, usado como identidade global no consórcio): ")
 	if err != nil {
-		docID = email
+		fmt.Fprintln(output, "Não foi possível ler o CPF.")
+		return true
 	}
-	if strings.TrimSpace(docID) == "" {
-		docID = email
+	docID := extractCPFDigits(cpfRaw)
+	if len(docID) != 11 {
+		fmt.Fprintln(output, "CPF inválido. Informe exatamente 11 dígitos (com ou sem pontuação).")
+		return true
 	}
 
 	role := options.DefaultRole
@@ -134,12 +137,23 @@ func registerUser(tcpClient *TCPClient, input *bufio.Reader, output io.Writer, o
 	if response.Success == "success" && wallet != nil {
 		var created protocol.UserResponse
 		_ = json.Unmarshal(response.Payload, &created)
-		fmt.Fprintf(output, "Carteira local ECDSA: %s\n", wallet.Address.Hex())
 		if regErr := signAndRegisterOnChain(tcpClient, wallet, idHash, created.CompanyID, role); regErr != nil {
 			fmt.Fprintf(output, "Aviso blockchain: %v\n", regErr)
+		} else {
+			fmt.Fprintln(output, "Identidade global vinculada ao CPF registrada na blockchain.")
 		}
 	}
 	return true
+}
+
+func extractCPFDigits(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // login realiza o processo de login do usuário.

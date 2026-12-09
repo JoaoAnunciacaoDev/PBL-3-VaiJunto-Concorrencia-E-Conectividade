@@ -27,7 +27,7 @@ func rideMenu(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) enum.
 		fmt.Fprintln(output, "5 - Iniciar carona")
 		fmt.Fprintln(output, "6 - Concluir trecho de carona")
 		fmt.Fprintln(output, "7 - Concluir carona inteira")
-		fmt.Fprintln(output, "8 - Reportar ausência (No-Show)")
+		fmt.Fprintln(output, "8 - Reportar ausência no embarque")
 		fmt.Fprintln(output, "9 - Avaliar passageiro")
 		fmt.Fprintln(output, "10 - Registrar denúncia")
 		fmt.Fprintln(output, "0 - Voltar")
@@ -534,7 +534,7 @@ func rideStatusLabel(status models.RideStatus) string {
 	case models.RideStatusCompleted:
 		return "Concluída"
 	case models.RideStatusCompletedNoShow:
-		return "Concluída (No-Show)"
+		return "Concluída (Ausência)"
 	case models.RideStatusCancelled:
 		return "Cancelada"
 	default:

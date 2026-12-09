@@ -36,8 +36,9 @@ Cada empresa do consórcio executa um servidor Go completo e isolado pareado com
 
 ### Consenso, Disponibilidade e Recuperação de Nós
 
-- **Mecanismo de Consenso (Clique PoA):** os 3 validadores (`besu-a`, `besu-b`, `besu-c`) registrados no `extraData` do [blockchain/genesis.json](blockchain/genesis.json) revezam a proposição de blocos a cada `2s` (*in-turn* com prioridade maior; *out-of-turn* com atraso controlado caso o validador da vez esteja ausente). A ordem das transações é definida de forma determinística pelo bloco selado e assinado pelo validador proponente, sendo validada e reexecutada por todos os demais nós.
-- **Tolerância a Falhas:** no Clique PoA com $N = 3$ validadores, o quórum de maioria simples é $\lfloor N/2 \rfloor + 1 = 2$. Portanto, **até 1 nó validador pode falhar ou ser interrompido** sem paralisar a produção de blocos nem a confirmação de transações.
+- **Mecanismo de Consenso (Clique PoA — EIP-225):** os 3 validadores (`besu-a`, `besu-b`, `besu-c`) registrados no `extraData` do [blockchain/genesis.json](blockchain/genesis.json) seguem uma ordem de prioridade determinada pela **altura do bloco** e pela posição na lista de signatários. O validador designado (*in-turn*) tem prioridade na proposição, enquanto os demais podem produzir fora da vez (*out-of-turn*) após um atraso aleatório, reduzindo disputas simultâneas e *forks* (embora reorganizações ainda sejam possíveis, diferentemente da finalização determinística de protocolos BFT como o QBFT).
+- **Intervalo Periódico (`blockperiodseconds: 2`):** a produção periódica a cada `2s` (imagem fixada em `hyperledger/besu:24.10.0`) é uma escolha de compromisso entre latência de inclusão e geração de blocos vazios: garante cadência previsível de inclusão das transações na EVM durante o 2PC e simplicidade operacional sem exigir um mecanismo próprio de disparo sob demanda *(observando que propagação na rede e blocos out-of-turn podem aumentar o tempo efetivo de confirmação)*.
+- **Adequação a 3 Validadores e Tolerância a Falhas:** protocolos BFT como o QBFT oferecem finalização determinística e tolerância bizantina ($3f + 1$), exigindo ao menos **4 validadores** para tolerar 1 falha. No Clique PoA, pela regra de janela de assinatura ($\lfloor N/2 \rfloor + 1$), com **3 signatários**, **2 validadores ativos continuam alternando a produção de blocos** quando 1 nó fica indisponível — tornando o Clique adequado à topologia de 3 empresas do consórcio, assumindo suas limitações de finalização em relação ao QBFT.
 - **Retorno de um Nó:** quando o nó interrompido volta a operar, ele se reconecta automaticamente aos pares via `--bootnodes` (P2P `:30303`), baixa os blocos produzidos durante sua ausência (`--sync-mode=FULL`), valida assinaturas e hashes e reexecuta todas as transações na EVM até atingir o mesmo estado dos nós honestos.
 
 ### Imutabilidade e Rejeição de Adulteração
@@ -105,7 +106,7 @@ As regras de devolução e retenção são executadas **exclusivamente pelo cont
 │   ├── deploy-contracts/       # Deploy determinístico dos 4 contratos e saída contracts.json
 │   ├── seed/                   # Povoamento de usuários, mint inicial de VJT e caronas
 │   └── simulator/              # Simulador de estresse concorrente
-├── contracts/                  # Projeto Foundry (Solidity src/, test/ e foundry.toml)
+├── contracts/                  # Smart contracts Solidity (src/ e foundry.toml)
 ├── docker/
 │   ├── Dockerfile              # Build multi-stage com binários estáticos Go
 │   └── docker-compose.yaml     # Orquestração: 3 nós Besu + deploy + 3 empresas + seed + tools
@@ -122,7 +123,6 @@ As regras de devolução e retenção são executadas **exclusivamente pelo cont
 ├── scripts/
 │   ├── demo_resilience_and_tampering.ps1  # Demo queda + adulteração (Windows PowerShell)
 │   └── demo_resilience_and_tampering.sh   # Demo queda + adulteração (Linux/macOS Bash)
-├── tests/integration/          # Suíte E2E (2PC, crash WAL, segurança e fraudes blockchain)
 ├── PROTOCOL.md                 # Especificação das mensagens TCP/JSON
 └── REST_API.md                 # Especificação da API REST inter-servidores (2PC)
 ```
@@ -131,9 +131,8 @@ As regras de devolução e retenção são executadas **exclusivamente pelo cont
 
 ## Pré-requisitos
 
-- **Go 1.27** ou superior (`go version`)
+- **Go 1.27** ou superior (`go version`) *(apenas para compilação local fora do Docker)*
 - **Docker e Docker Compose**
-- **Foundry (`forge`)** *(opcional, apenas para rodar os testes unitários Solidity em `contracts/`)*
 
 ---
 
@@ -376,37 +375,9 @@ docker run --rm \
 
 ---
 
-## Testes Automatizados e Demonstração de Falhas
+## Demonstração de Falhas e Adulteração de Nó
 
-### 1. Smart Contracts (Foundry)
-```bash
-cd contracts
-forge test -vv
-```
-
-### 2. Suíte Go com Race Detector (com Besu ativo)
-```bash
-# Compilar binários estáticos
-CGO_ENABLED=0 go build ./...
-
-# Rodar toda a suíte (unitários, 2PC, auditor independente e segurança on-chain)
-go test -race -count=1 ./...
-
-# Rodar apenas os testes de segurança blockchain:
-go test -v -count=1 -run "TestSecurity" ./tests/integration/...
-
-# Rodar apenas o auditor independente:
-go test -v -count=1 ./cmd/auditor/...
-```
-
-Cobertura de integração e segurança adicionada para o PBL 3:
-- **`TestConsortium2PCWithBesuEscrowAndReputation`:** fluxo completo multitrecho inter-empresas integrando 2PC, `VaiJuntoEscrow` e `VaiJuntoReputation`.
-- **`TestSecurityDoubleSpendPrevented`:** duas reservas concorrentes disputando os mesmos `3000` centavos; apenas 1 confirma e a segunda sofre revert na EVM com rollback do assento no 2PC.
-- **`TestSecurityAntiImpersonationAndDuplicateRating`:** bloqueia conclusão de trecho por terceiro, avaliação por não-participante e avaliação duplicada.
-- **`TestSecurityCompanyMigrationPreservesReputation`:** bloqueia recadastro Sybil com o mesmo `identityHash` em nova carteira e prova preservação de nota após `updateCompany`.
-- **`TestAuditorIndependentFromCompanyServers`:** audita saldo, identidade, reputação e eventos do escrow consultando apenas `besu-c`, sem servidores de empresa ligados.
-
-### 3. Script Automatizado de Queda e Adulteração de Nó
+### 1. Em 1 PC (Docker Compose — Scripts Automatizados)
 
 Com o Docker Compose em execução, os scripts abaixo demonstram automaticamente:
 1. **Cenário A (Queda e Ressincronização):** para `besu-c`, valida que `besu-a` e `besu-b` continuam minerando, religa `besu-c` e confirma sincronização automática de blocos.
@@ -419,6 +390,44 @@ powershell -ExecutionPolicy Bypass -File scripts\demo_resilience_and_tampering.p
 ```bash
 # Linux / macOS:
 bash scripts/demo_resilience_and_tampering.sh
+```
+
+### 2. Em Múltiplos PCs do Laboratório (`docker run`)
+
+**Monitorar os blocos subindo em tempo real (rodar no PC 1 ou PC 2):**
+```bash
+watch -n 2 'curl -s -X POST http://<IP_A>:8545 -H "Content-Type: application/json" -d "{\"jsonrpc\":\"2.0\",\"method\":\"eth_blockNumber\",\"params\":[],\"id\":1}"'
+```
+
+**Cenário A — Interrupção de nó e ressincronização automática (rodar no PC 3):**
+```bash
+# 1. Derrubar o nó validador (ou também o servidor: docker stop besu-c empresa-c)
+docker stop besu-c
+
+# 2. Confirmar no PC 1 que eth_blockNumber continua avançando com 2 de 3 validadores
+# 3. Religar o nó no PC 3 (ele baixa automaticamente apenas os blocos perdidos)
+docker start besu-c
+
+# 4. Validar sincronização no PC 3 via auditor
+docker run --rm -v "${PWD}/blockchain/contracts.json:/contracts/contracts.json:ro" \
+  vaijunto:local /app/bin/auditor -rpc http://<IP_C>:8545 -contracts-file /contracts/contracts.json status
+```
+
+**Cenário B — Adulteração do histórico local e recuperação limpa (rodar no PC 3):**
+```bash
+# 1. Parar o nó e corromper o banco RocksDB local
+docker stop besu-c
+docker run --rm -v besu-c-data:/data alpine sh -c \
+  'printf "TAMPERED_CORRUPT_STATE" > /data/database/CURRENT; for f in /data/database/MANIFEST*; do printf "BAD_MANIFEST" > "$f"; done'
+
+# 2. Tentar religar e verificar nos logs que o nó recusa servir estado adulterado
+docker start besu-c
+docker logs --tail 20 besu-c
+
+# 3. Recuperar limpando o estado corrompido (reconstrói o histórico completo a partir de besu-a e besu-b)
+docker stop besu-c
+docker run --rm -v besu-c-data:/data alpine sh -c 'rm -rf /data/database /data/caches /data/DATABASE_METADATA.json'
+docker start besu-c
 ```
 
 ---

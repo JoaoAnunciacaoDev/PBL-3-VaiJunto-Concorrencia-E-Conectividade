@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/enum"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
@@ -256,7 +257,48 @@ func (s *Server) handleGetUserReputation(payload json.RawMessage, session *Sessi
 	}
 
 	targetUserID := dto.UserID
-	if targetUserID == uuid.Nil && strings.TrimSpace(dto.WalletAddress) == "" {
+	walletHex := strings.TrimSpace(dto.WalletAddress)
+	identifier := strings.TrimSpace(dto.Identifier)
+	resolvedName := ""
+
+	if identifier != "" {
+		if common.IsHexAddress(identifier) {
+			walletHex = identifier
+		} else if parsedID, pErr := uuid.Parse(identifier); pErr == nil {
+			targetUserID = parsedID
+		} else {
+			if u, uErr := s.repository.GetUserByEmail(strings.ToLower(identifier)); uErr == nil {
+				targetUserID = u.ID
+				resolvedName = u.Name
+				if walletHex == "" {
+					walletHex = u.WalletAddress
+				}
+			}
+			if walletHex == "" && s.chain != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				candidates := []string{identifier}
+				if normalizedCPF := normalizeCPFDigits(identifier); normalizedCPF != "" && normalizedCPF != identifier {
+					candidates = append(candidates, normalizedCPF)
+				}
+				for _, cand := range candidates {
+					addr, rErr := s.chain.ResolveWallet(ctx, chain.IdentityHash(cand))
+					if rErr == nil && addr != (common.Address{}) {
+						walletHex = addr.Hex()
+						if resolvedName == "" {
+							resolvedName = identifier
+						}
+						break
+					}
+				}
+			}
+			if targetUserID == uuid.Nil && walletHex == "" {
+				return protocol.Response{Success: "error", Message: "Usuário não encontrado para o CPF/e-mail informado."}
+			}
+		}
+	}
+
+	if targetUserID == uuid.Nil && walletHex == "" {
 		if session != nil && session.IsAuthenticated() {
 			targetUserID = session.UserID
 		} else {
@@ -265,9 +307,12 @@ func (s *Server) handleGetUserReputation(payload json.RawMessage, session *Sessi
 	}
 
 	if s.chain != nil {
-		walletHex, userName := s.resolveWalletAndName(targetUserID, dto.WalletAddress)
-		if common.IsHexAddress(walletHex) {
-			rep, err := s.getOnChainReputation(walletHex, targetUserID, userName)
+		wHex, userName := s.resolveWalletAndName(targetUserID, walletHex)
+		if userName == "" {
+			userName = resolvedName
+		}
+		if common.IsHexAddress(wHex) {
+			rep, err := s.getOnChainReputation(wHex, targetUserID, userName)
 			if err != nil {
 				return protocol.Response{Success: "error", Message: "Não foi possível consultar reputação na blockchain: " + err.Error()}
 			}
@@ -645,4 +690,18 @@ func reputationResponse(data any, message string) protocol.Response {
 	}
 
 	return protocol.Response{Success: "success", Message: message, Payload: payload}
+}
+
+func normalizeCPFDigits(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	digits := b.String()
+	if len(digits) == 11 {
+		return digits
+	}
+	return ""
 }
