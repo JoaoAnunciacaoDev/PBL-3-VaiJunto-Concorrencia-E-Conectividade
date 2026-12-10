@@ -59,10 +59,9 @@ type Server struct {
 	closed        atomic.Bool
 	actualTCPAddr string
 
-	readIdleTimeout  time.Duration
-	writeTimeout     time.Duration
-	maxRequestSize   int
-	walletsDir       string
+	readIdleTimeout time.Duration
+	writeTimeout    time.Duration
+	maxRequestSize  int
 
 	remoteRidesMu    sync.RWMutex
 	remoteRidesCache map[string]map[string][]*models.Ride
@@ -167,7 +166,6 @@ func NewServerWithConfig(cfg ServerConfig) (*Server, error) {
 		readIdleTimeout:  defaultReadIdleTimeout,
 		writeTimeout:     defaultWriteTimeout,
 		maxRequestSize:   protocol.MaxRequestSize,
-		walletsDir:       filepath.Join(dataDir, "wallets"),
 		remoteRidesCache: make(map[string]map[string][]*models.Ride),
 		remoteRideByID:   make(map[uuid.UUID]*models.Ride),
 		syncStop:         make(chan struct{}),

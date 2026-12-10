@@ -86,7 +86,7 @@ As regras de devolução e retenção são executadas **exclusivamente pelo cont
 
 ### Identidade, Chaves Privadas e Proteção Contra Falsificação
 
-- **Criação de Identidade e Custódia das Chaves:** ao cadastrar-se, o usuário informa seu **CPF (11 dígitos)** e a carteira ECDSA (`secp256k1`) vinculada ao CPF é armazenada no diretório de carteiras do servidor da empresa (`<data-dir>/wallets/<cpf>.key`, permissão `0600`) para assinar as operações na blockchain (`IdentityRegistry.register`, `IdentityRegistry.updateCompany` e `VaiJuntoToken.approve`).
+- **Criação de Identidade e Custódia das Chaves:** ao cadastrar-se, o cliente informa seu **CPF (11 dígitos)**, gera localmente um par de chaves ECDSA (`secp256k1`) e salva a chave privada apenas no dispositivo do usuário vinculada ao CPF em `~/.vaijunto/wallets/<cpf>.key` (permissão `0600`) — servidores de empresa nunca têm acesso à chave privada *(contas pré-povoadas pelo `seed` utilizam derivação determinística pelo CPF apenas para facilitar a demonstração)*. Ao cadastrar-se em outra empresa usando o mesmo CPF, o cliente carrega a mesma carteira e chama `IdentityRegistry.updateCompany(newCompanyId)`, preservando saldo e reputação.
 - **Atribuição e Anti-Personificação:** toda transação de valor ou reputação é assinada offline (`signed_tx`) e validada via `ecrecover` na EVM (`msg.sender`):
   - **Gastar créditos alheios:** bloqueado porque `createItinerary` debita exclusivamente `msg.sender`.
   - **Reservar em nome de outro:** bloqueado porque `itinerary.passenger` é definido diretamente como `msg.sender`.

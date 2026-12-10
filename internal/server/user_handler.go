@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
 	"github.com/google/uuid"
@@ -57,17 +56,6 @@ func (s *Server) handleRegisterUser(payload json.RawMessage) protocol.Response {
 		}
 	}
 
-	walletAddr := strings.TrimSpace(dto.WalletAddress)
-	walletKey := strings.TrimSpace(dto.CPF)
-	if walletKey == "" {
-		walletKey = email
-	}
-	if walletAddr == "" && s.walletsDir != "" {
-		if w, wErr := chain.LoadOrCreateWallet(s.walletsDir, walletKey); wErr == nil && w != nil {
-			walletAddr = w.Address.Hex()
-		}
-	}
-
 	user := models.User{
 		ID:            uuid.New(),
 		Name:          name,
@@ -75,7 +63,7 @@ func (s *Server) handleRegisterUser(payload json.RawMessage) protocol.Response {
 		CPF:           strings.TrimSpace(dto.CPF),
 		PasswordHash:  string(passwordHash),
 		Role:          dto.Role,
-		WalletAddress: walletAddr,
+		WalletAddress: strings.TrimSpace(dto.WalletAddress),
 		IdentityHash:  strings.TrimSpace(dto.IdentityHash),
 	}
 
