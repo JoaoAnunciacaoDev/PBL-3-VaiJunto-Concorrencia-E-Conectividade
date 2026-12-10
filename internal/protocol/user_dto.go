@@ -8,6 +8,7 @@ import (
 type CreateUserRequest struct {
 	Name          string          `json:"name"`
 	Email         string          `json:"email"`
+	CPF           string          `json:"cpf,omitempty"`
 	Password      string          `json:"password"`
 	Role          models.UserRole `json:"role"`
 	WalletAddress string          `json:"wallet_address,omitempty"`
@@ -18,6 +19,7 @@ type UserResponse struct {
 	ID            uuid.UUID       `json:"uuid"`
 	Name          string          `json:"name"`
 	Email         string          `json:"email"`
+	CPF           string          `json:"cpf,omitempty"`
 	Role          models.UserRole `json:"role"`
 	CompanyID     string          `json:"company_id,omitempty"`
 	WalletAddress string          `json:"wallet_address,omitempty"`

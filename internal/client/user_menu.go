@@ -107,7 +107,11 @@ func showMyProfile(tcpClient *TCPClient, output io.Writer) bool {
 	if company == "" {
 		company = "Não informada"
 	}
-	fmt.Fprintf(output, "Nome: %s\nE-mail: %s\nPerfil: %s\nEmpresa: %s\n", user.Name, user.Email, profile, company)
+	fmt.Fprintf(output, "Nome: %s\nE-mail: %s\n", user.Name, user.Email)
+	if user.CPF != "" {
+		fmt.Fprintf(output, "CPF: %s\n", user.CPF)
+	}
+	fmt.Fprintf(output, "Perfil: %s\nEmpresa: %s\n", profile, company)
 	if rep, ok := fetchMyReputationSilent(tcpClient, user.WalletAddress); ok {
 		fmt.Fprintf(output, "Nota média: %s\n", formatAverageScore(rep.AverageScore, rep.TotalRatings))
 	} else {

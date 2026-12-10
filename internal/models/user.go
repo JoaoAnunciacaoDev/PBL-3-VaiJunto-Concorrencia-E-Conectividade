@@ -13,6 +13,7 @@ type User struct {
 	ID            uuid.UUID `json:"uuid"`
 	Name          string    `json:"name"`
 	Email         string    `json:"email"`
+	CPF           string    `json:"cpf,omitempty"`
 	PasswordHash  string    `json:"-"`
 	Role          UserRole  `json:"role"`
 	WalletAddress string    `json:"wallet_address,omitempty"`

@@ -86,7 +86,7 @@ As regras de devolução e retenção são executadas **exclusivamente pelo cont
 
 ### Identidade, Chaves Privadas e Proteção Contra Falsificação
 
-- **Criação de Identidade e Custódia das Chaves:** ao cadastrar-se, o cliente gera localmente um par de chaves ECDSA (`secp256k1`) e salva a chave privada apenas no dispositivo do usuário em `~/.vaijunto/wallets/<email>.key` (permissão `0600`) — servidores de empresa nunca têm acesso à chave privada *(contas pré-povoadas pelo `seed` utilizam derivação determinística apenas para facilitar a demonstração)*. O cliente assina offline `IdentityRegistry.register(identityHash, companyId, role)` e `VaiJuntoToken.approve(escrow, max)`.
+- **Criação de Identidade e Custódia das Chaves:** ao cadastrar-se, o usuário informa seu **CPF (11 dígitos)** e a carteira ECDSA (`secp256k1`) vinculada ao CPF é armazenada no diretório de carteiras do servidor da empresa (`<data-dir>/wallets/<cpf>.key`, permissão `0600`) para assinar as operações na blockchain (`IdentityRegistry.register`, `IdentityRegistry.updateCompany` e `VaiJuntoToken.approve`).
 - **Atribuição e Anti-Personificação:** toda transação de valor ou reputação é assinada offline (`signed_tx`) e validada via `ecrecover` na EVM (`msg.sender`):
   - **Gastar créditos alheios:** bloqueado porque `createItinerary` debita exclusivamente `msg.sender`.
   - **Reservar em nome de outro:** bloqueado porque `itinerary.passenger` é definido diretamente como `msg.sender`.
@@ -118,11 +118,8 @@ As regras de devolução e retenção são executadas **exclusivamente pelo cont
 │   ├── httpapi/                # API REST inter-servidores (Gin Gonic)
 │   ├── models/                 # Entidades Ride, Stage, User, Reservation
 │   ├── protocol/               # Mensagens TCP/JSON delimitadas por quebra de linha
-│   ├── server/                 # Repositório, handlers TCP e handler blockchain
+│   ├── server/                 # Repositório, handlers TCP, cache de peers e integração blockchain
 │   └── utils/                  # Utilitários de terminal e arquivos
-├── scripts/
-│   ├── demo_resilience_and_tampering.ps1  # Demo queda + adulteração (Windows PowerShell)
-│   └── demo_resilience_and_tampering.sh   # Demo queda + adulteração (Linux/macOS Bash)
 ├── PROTOCOL.md                 # Especificação das mensagens TCP/JSON
 └── REST_API.md                 # Especificação da API REST inter-servidores (2PC)
 ```
@@ -170,7 +167,7 @@ O auditor consulta diretamente qualquer nó Besu sem usar as portas `:8080`/`:80
 ```bash
 # Via Docker Compose (consulta http://besu-c:8545):
 docker compose -f docker/docker-compose.yaml run --rm auditor status
-docker compose -f docker/docker-compose.yaml run --rm auditor user -identity "alice@gmail.com"
+docker compose -f docker/docker-compose.yaml run --rm auditor user -identity "11111111111"
 docker compose -f docker/docker-compose.yaml run --rm auditor itinerary -id "<UUID-DO-ITINERARIO>"
 
 # Ou nativamente via Go contra o host:
@@ -365,34 +362,19 @@ docker run --rm \
 > O `cmd/seed` cria caronas para hoje (`D`) e amanhã (`D+1`) e distribui **50000 VJT (R$ 500,00)** para cada passageiro.
 
 - **Senha padrão das contas:** `12345678Abc#`
-- **Empresa A:** Passageira `alice@gmail.com` | Motorista `ana@empresa-a.com` (`ANA-1A01`)
+- **Empresa A:** Passageira `alice@gmail.com` (CPF `11111111111`) | Motorista `ana@empresa-a.com` (CPF `22222222222`, placa `ANA-1A01`)
   - `Salvador -> Feira de Santana` (07:00, R$ 35,00) + `Feira de Santana -> Alagoinhas` (08:45, R$ 20,00)
   - `Feira de Santana -> Salvador` (08:00, R$ 35,00)
-- **Empresa B:** Passageiro `beto@gmail.com` | Motorista `bruno@empresa-b.com` (`BRU-2B02`)
+- **Empresa B:** Passageiro `beto@gmail.com` (CPF `33333333333`) | Motorista `bruno@empresa-b.com` (CPF `44444444444`, placa `BRU-2B02`)
   - `Feira de Santana -> Lençóis` (09:00, R$ 65,00) e `Feira de Santana -> Salvador` (08:15, R$ 30,00)
-- **Empresa C:** Passageira `carla@gmail.com` | Motorista `carlos@empresa-c.com` (`CAR-3C03`)
+- **Empresa C:** Passageira `carla@gmail.com` (CPF `55555555555`) | Motorista `carlos@empresa-c.com` (CPF `66666666666`, placa `CAR-3C03`)
   - `Lençóis -> Vitória da Conquista` (14:00, R$ 55,00), `Feira de Santana -> Salvador` (08:30, R$ 25,00) e `Feira de Santana -> Salvador` (10:00, R$ 20,00 — 1 vaga)
 
 ---
 
 ## Demonstração de Falhas e Adulteração de Nó
 
-### 1. Em 1 PC (Docker Compose — Scripts Automatizados)
-
-Com o Docker Compose em execução, os scripts abaixo demonstram automaticamente:
-1. **Cenário A (Queda e Ressincronização):** para `besu-c`, valida que `besu-a` e `besu-b` continuam minerando, religa `besu-c` e confirma sincronização automática de blocos.
-2. **Cenário B (Adulteração de Disco):** corrompe `database/CURRENT` e `MANIFEST*` no volume de `besu-c`, confirma que o nó corrompido falha sem servir estado adulterado enquanto os nós honestos seguem operando, e executa recuperação limpa a partir dos pares.
-
-```powershell
-# Windows (PowerShell):
-powershell -ExecutionPolicy Bypass -File scripts\demo_resilience_and_tampering.ps1
-```
-```bash
-# Linux / macOS:
-bash scripts/demo_resilience_and_tampering.sh
-```
-
-### 2. Em Múltiplos PCs do Laboratório (`docker run`)
+### Em Múltiplos PCs do Laboratório (`docker run`)
 
 **Monitorar os blocos subindo em tempo real (rodar no PC 1 ou PC 2):**
 ```bash

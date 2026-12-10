@@ -18,7 +18,9 @@ import (
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/consortium"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/httpapi"
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/protocol"
+	"github.com/google/uuid"
 )
 
 const (
@@ -57,9 +59,16 @@ type Server struct {
 	closed        atomic.Bool
 	actualTCPAddr string
 
-	readIdleTimeout time.Duration
-	writeTimeout    time.Duration
-	maxRequestSize  int
+	readIdleTimeout  time.Duration
+	writeTimeout     time.Duration
+	maxRequestSize   int
+	walletsDir       string
+
+	remoteRidesMu    sync.RWMutex
+	remoteRidesCache map[string]map[string][]*models.Ride
+	remoteRideByID   map[uuid.UUID]*models.Ride
+	syncStop         chan struct{}
+	syncStopOnce     sync.Once
 }
 
 // NewServer cria uma nova instância do servidor com valores padrão para compatibilidade.
@@ -155,9 +164,13 @@ func NewServerWithConfig(cfg ServerConfig) (*Server, error) {
 		httpServer:      httpServer,
 		httpClient:      &http.Client{Timeout: httpTimeout},
 		chain:           chainClient,
-		readIdleTimeout: defaultReadIdleTimeout,
-		writeTimeout:    defaultWriteTimeout,
-		maxRequestSize:  protocol.MaxRequestSize,
+		readIdleTimeout:  defaultReadIdleTimeout,
+		writeTimeout:     defaultWriteTimeout,
+		maxRequestSize:   protocol.MaxRequestSize,
+		walletsDir:       filepath.Join(dataDir, "wallets"),
+		remoteRidesCache: make(map[string]map[string][]*models.Ride),
+		remoteRideByID:   make(map[uuid.UUID]*models.Ride),
+		syncStop:         make(chan struct{}),
 	}
 
 	if httpServer != nil {
@@ -182,6 +195,11 @@ func (s *Server) Start() error {
 				log.Printf("[server] encerramento do servidor HTTP: %v", err)
 			}
 		}()
+	}
+
+	// 3. Mantém cache replicado das caronas dos peers para consulta resiliente mesmo com servidor parceiro fora do ar
+	if s.peers != nil {
+		go s.startPeerRideSyncLoop()
 	}
 
 	listener, err := net.Listen("tcp", s.addr)
@@ -294,6 +312,9 @@ func (s *Server) sendResponse(conn net.Conn, encoder *json.Encoder, response pro
 // Close encerra os recursos persistentes abertos pelo servidor (como o WAL, listener TCP e HTTP server).
 func (s *Server) Close() error {
 	s.closed.Store(true)
+	if s.syncStop != nil {
+		s.syncStopOnce.Do(func() { close(s.syncStop) })
+	}
 
 	s.listenerMu.Lock()
 	if s.listener != nil {

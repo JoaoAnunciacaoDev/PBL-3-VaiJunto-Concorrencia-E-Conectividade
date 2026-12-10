@@ -71,13 +71,15 @@ func (s *Server) handleSearchItineraries(payload json.RawMessage, session *Sessi
 		}
 	}
 
-	// 2. Consulta paralela/tolerante a falhas aos servidores parceiros do consórcio
+	// 2. Consulta tolerante a falhas aos servidores parceiros (com fallback para cache replicado se o servidor estiver caído)
 	if s.peers != nil {
 		for _, peer := range s.peers.All() {
 			remoteRides, err := s.fetchRemoteRides(peer.InternalURL, dto.Date)
 			if err != nil {
-				// Queda ou lentidão de um servidor parceiro é tolerada: os demais continuam operando
-				continue
+				// Servidor parceiro fora do ar: utiliza o último snapshot sincronizado de caronas daquele peer
+				remoteRides = s.getCachedRemoteRides(peer.CompanyID, dto.Date)
+			} else {
+				s.cacheRemoteRides(peer.CompanyID, dto.Date, remoteRides)
 			}
 			for _, ride := range remoteRides {
 				if !ride.CanBook() {
@@ -147,6 +149,113 @@ func (s *Server) fetchRemoteRides(baseURL string, date time.Time) ([]*models.Rid
 	}
 
 	return rides, nil
+}
+
+func (s *Server) cacheRemoteRides(companyID string, date time.Time, rides []*models.Ride) {
+	if s.remoteRidesCache == nil {
+		return
+	}
+	dateKey := date.Format("2006-01-02")
+	cloned := make([]*models.Ride, 0, len(rides))
+	for _, r := range rides {
+		if r == nil {
+			continue
+		}
+		cp := *r
+		if cp.CompanyID == "" {
+			cp.CompanyID = companyID
+		}
+		segs := make([]models.Stage, len(r.Segments))
+		copy(segs, r.Segments)
+		cp.Segments = segs
+		cloned = append(cloned, &cp)
+	}
+
+	s.remoteRidesMu.Lock()
+	defer s.remoteRidesMu.Unlock()
+	if s.remoteRidesCache[companyID] == nil {
+		s.remoteRidesCache[companyID] = make(map[string][]*models.Ride)
+	}
+	s.remoteRidesCache[companyID][dateKey] = cloned
+	for _, r := range cloned {
+		s.remoteRideByID[r.ID] = r
+	}
+}
+
+func (s *Server) cacheSingleRemoteRide(companyID string, ride *models.Ride) {
+	if ride == nil || s.remoteRideByID == nil {
+		return
+	}
+	cp := *ride
+	if cp.CompanyID == "" {
+		cp.CompanyID = companyID
+	}
+	segs := make([]models.Stage, len(ride.Segments))
+	copy(segs, ride.Segments)
+	cp.Segments = segs
+
+	s.remoteRidesMu.Lock()
+	s.remoteRideByID[cp.ID] = &cp
+	s.remoteRidesMu.Unlock()
+}
+
+func (s *Server) getCachedRemoteRides(companyID string, date time.Time) []*models.Ride {
+	if s.remoteRidesCache == nil {
+		return nil
+	}
+	dateKey := date.Format("2006-01-02")
+	s.remoteRidesMu.RLock()
+	defer s.remoteRidesMu.RUnlock()
+	byDate := s.remoteRidesCache[companyID]
+	if byDate == nil {
+		return nil
+	}
+	return byDate[dateKey]
+}
+
+func (s *Server) getCachedRemoteRideByID(rideID uuid.UUID) (*models.Ride, bool) {
+	if s.remoteRideByID == nil {
+		return nil, false
+	}
+	s.remoteRidesMu.RLock()
+	defer s.remoteRidesMu.RUnlock()
+	r, ok := s.remoteRideByID[rideID]
+	return r, ok
+}
+
+func (s *Server) startPeerRideSyncLoop() {
+	syncOnce := func() {
+		if s.peers == nil {
+			return
+		}
+		today := time.Now()
+		dates := []time.Time{today, today.AddDate(0, 0, 1)}
+		for _, peer := range s.peers.All() {
+			for _, d := range dates {
+				if rides, err := s.fetchRemoteRides(peer.InternalURL, d); err == nil {
+					s.cacheRemoteRides(peer.CompanyID, d, rides)
+				}
+			}
+		}
+	}
+
+	select {
+	case <-time.After(time.Second):
+		syncOnce()
+	case <-s.syncStop:
+		return
+	}
+
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			syncOnce()
+		case <-s.syncStop:
+			return
+		}
+	}
 }
 
 func (s *Server) passengerForSession(session *Session) (protocol.Response, bool) {

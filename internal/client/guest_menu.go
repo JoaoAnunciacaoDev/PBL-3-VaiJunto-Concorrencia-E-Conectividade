@@ -104,7 +104,7 @@ func registerUser(tcpClient *TCPClient, input *bufio.Reader, output io.Writer, o
 		role = chooseRole(input, output)
 	}
 
-	wallet, wErr := loadWalletForUser(tcpClient.WalletsDir, email, "")
+	wallet, wErr := loadWalletForUser(tcpClient.WalletsDir, docID, "")
 	walletAddr := ""
 	idHash := ""
 	if wErr == nil && wallet != nil {
@@ -115,6 +115,7 @@ func registerUser(tcpClient *TCPClient, input *bufio.Reader, output io.Writer, o
 	payload, err := json.Marshal(protocol.CreateUserRequest{
 		Name:          name,
 		Email:         email,
+		CPF:           docID,
 		Password:      password,
 		Role:          role,
 		WalletAddress: walletAddr,
@@ -196,7 +197,11 @@ func login(tcpClient *TCPClient, input *bufio.Reader, output io.Writer) (protoco
 	}
 
 	tcpClient.User = user
-	if w, wErr := loadWalletForUser(tcpClient.WalletsDir, user.Email, user.WalletAddress); wErr == nil {
+	walletKey := user.CPF
+	if strings.TrimSpace(walletKey) == "" {
+		walletKey = user.Email
+	}
+	if w, wErr := loadWalletForUser(tcpClient.WalletsDir, walletKey, user.WalletAddress); wErr == nil {
 		tcpClient.Wallet = w
 	}
 

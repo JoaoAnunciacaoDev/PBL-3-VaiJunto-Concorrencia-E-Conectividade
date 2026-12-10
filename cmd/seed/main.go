@@ -36,6 +36,7 @@ const (
 type seedUser struct {
 	name  string
 	email string
+	cpf   string
 	role  models.UserRole
 }
 
@@ -225,9 +226,9 @@ func reportSeedErr(label string, err error) int {
 
 func seedEmpresaA(address string, date time.Time) int {
 	errCount := 0
-	errCount += reportSeedErr("empresa-a/alice", registerUser(address, "empresa-a", seedUser{name: "Alice Passageira", email: "alice@gmail.com", role: models.RolePassenger}))
+	errCount += reportSeedErr("empresa-a/alice", registerUser(address, "empresa-a", seedUser{name: "Alice Passageira", email: "alice@gmail.com", cpf: "11111111111", role: models.RolePassenger}))
 
-	ana := seedUser{name: "Ana Motorista", email: "ana@empresa-a.com", role: models.RoleDriver}
+	ana := seedUser{name: "Ana Motorista", email: "ana@empresa-a.com", cpf: "22222222222", role: models.RoleDriver}
 	anaVeh := protocol.CreateVehicleRequest{Plate: "ANA-1A01", Model: "Corolla", Color: "Branco", SeatCapacity: 50}
 
 	// Carona 1: Salvador -> Feira de Santana -> Alagoinhas (alimenta conexões para B e C)
@@ -259,9 +260,9 @@ func seedEmpresaA(address string, date time.Time) int {
 
 func seedEmpresaB(address string, date time.Time) int {
 	errCount := 0
-	errCount += reportSeedErr("empresa-b/beto", registerUser(address, "empresa-b", seedUser{name: "Beto Passageiro", email: "beto@gmail.com", role: models.RolePassenger}))
+	errCount += reportSeedErr("empresa-b/beto", registerUser(address, "empresa-b", seedUser{name: "Beto Passageiro", email: "beto@gmail.com", cpf: "33333333333", role: models.RolePassenger}))
 
-	bruno := seedUser{name: "Bruno Motorista", email: "bruno@empresa-b.com", role: models.RoleDriver}
+	bruno := seedUser{name: "Bruno Motorista", email: "bruno@empresa-b.com", cpf: "44444444444", role: models.RoleDriver}
 	brunoVeh := protocol.CreateVehicleRequest{Plate: "BRU-2B02", Model: "Civic", Color: "Prata", SeatCapacity: 50}
 
 	// Carona 1: Feira de Santana -> Lençóis (conecta com a Carona 1 da Ana que chega às 08:30 em Feira!)
@@ -290,9 +291,9 @@ func seedEmpresaB(address string, date time.Time) int {
 
 func seedEmpresaC(address string, date time.Time) int {
 	errCount := 0
-	errCount += reportSeedErr("empresa-c/carla", registerUser(address, "empresa-c", seedUser{name: "Carla Passageira", email: "carla@gmail.com", role: models.RolePassenger}))
+	errCount += reportSeedErr("empresa-c/carla", registerUser(address, "empresa-c", seedUser{name: "Carla Passageira", email: "carla@gmail.com", cpf: "55555555555", role: models.RolePassenger}))
 
-	carlos := seedUser{name: "Carlos Motorista", email: "carlos@empresa-c.com", role: models.RoleDriver}
+	carlos := seedUser{name: "Carlos Motorista", email: "carlos@empresa-c.com", cpf: "66666666666", role: models.RoleDriver}
 	carlosVeh := protocol.CreateVehicleRequest{Plate: "CAR-3C03", Model: "Renegade", Color: "Preto", SeatCapacity: 50}
 
 	// Carona 1: Lençóis -> Vitória da Conquista (conecta com a Carona do Bruno que chega às 13:00 em Lençóis!)
@@ -358,12 +359,12 @@ func seedSingleServer(address string, date time.Time) int {
 	fmt.Printf("Populando servidor unico em %s...\n", address)
 	errCount := 0
 	drivers := []seedUser{
-		{name: "Ana Motorista", email: "ana@gmail.com", role: models.RoleDriver},
-		{name: "Bruno Motorista", email: "bruno@gmail.com", role: models.RoleDriver},
+		{name: "Ana Motorista", email: "ana@gmail.com", cpf: "22222222222", role: models.RoleDriver},
+		{name: "Bruno Motorista", email: "bruno@gmail.com", cpf: "44444444444", role: models.RoleDriver},
 	}
 	passengers := []seedUser{
-		{name: "Alice Passageira", email: "alice@gmail.com", role: models.RolePassenger},
-		{name: "Beto Passageiro", email: "beto@gmail.com", role: models.RolePassenger},
+		{name: "Alice Passageira", email: "alice@gmail.com", cpf: "11111111111", role: models.RolePassenger},
+		{name: "Beto Passageiro", email: "beto@gmail.com", cpf: "33333333333", role: models.RolePassenger},
 	}
 
 	for _, p := range passengers {
@@ -402,17 +403,23 @@ func registerUser(address, defaultCompanyID string, user seedUser) error {
 	}
 	defer tcpClient.Close()
 
+	identityKey := strings.TrimSpace(user.cpf)
+	if identityKey == "" {
+		identityKey = strings.ToLower(strings.TrimSpace(user.email))
+	}
+
 	walletAddr := ""
 	idHashHex := ""
-	w, wErr := chain.DeterministicWallet(strings.ToLower(strings.TrimSpace(user.email)))
+	w, wErr := chain.DeterministicWallet(identityKey)
 	if wErr == nil {
 		walletAddr = w.Address.Hex()
-		idHashHex = fmt.Sprintf("0x%x", chain.IdentityHash(user.email))
+		idHashHex = fmt.Sprintf("0x%x", chain.IdentityHash(identityKey))
 	}
 
 	response, err := send(tcpClient, protocol.ActionRegisterUser, protocol.CreateUserRequest{
 		Name:          user.name,
 		Email:         user.email,
+		CPF:           user.cpf,
 		Password:      seedPassword,
 		Role:          user.role,
 		WalletAddress: walletAddr,
@@ -439,10 +446,14 @@ func registerUser(address, defaultCompanyID string, user seedUser) error {
 }
 
 func ensureUserOnChain(user seedUser, companyID string, w *chain.Wallet) error {
-	if seedChainClient == nil || w == nil || seedChainSet[user.email] {
+	identityKey := strings.TrimSpace(user.cpf)
+	if identityKey == "" {
+		identityKey = strings.ToLower(strings.TrimSpace(user.email))
+	}
+	if seedChainClient == nil || w == nil || seedChainSet[identityKey] {
 		return nil
 	}
-	seedChainSet[user.email] = true
+	seedChainSet[identityKey] = true
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -460,7 +471,7 @@ func ensureUserOnChain(user seedUser, companyID string, w *chain.Wallet) error {
 		if nErr != nil {
 			return fmt.Errorf("obter nonce on-chain de %s: %w", user.email, nErr)
 		}
-		regTx, _, sErr := chain.SignRegisterIdentity(w, seedChainClient.Addresses.ChainID, nonce, seedChainClient.Addresses.IdentityAddr(), chain.IdentityHash(user.email), companyID, roleCode)
+		regTx, _, sErr := chain.SignRegisterIdentity(w, seedChainClient.Addresses.ChainID, nonce, seedChainClient.Addresses.IdentityAddr(), chain.IdentityHash(identityKey), companyID, roleCode)
 		if sErr != nil {
 			return fmt.Errorf("assinar registro on-chain de %s: %w", user.email, sErr)
 		}
@@ -512,19 +523,19 @@ func seedInitialOnChainRatings() error {
 		return nil
 	}
 
-	wAlice, err := chain.DeterministicWallet("alice@gmail.com")
+	wAlice, err := chain.DeterministicWallet("11111111111")
 	if err != nil {
 		return err
 	}
-	wAna, err := chain.DeterministicWallet("ana@empresa-a.com")
+	wAna, err := chain.DeterministicWallet("22222222222")
 	if err != nil {
 		return err
 	}
-	wBruno, err := chain.DeterministicWallet("bruno@empresa-b.com")
+	wBruno, err := chain.DeterministicWallet("44444444444")
 	if err != nil {
 		return err
 	}
-	wCarlos, err := chain.DeterministicWallet("carlos@empresa-c.com")
+	wCarlos, err := chain.DeterministicWallet("66666666666")
 	if err != nil {
 		return err
 	}

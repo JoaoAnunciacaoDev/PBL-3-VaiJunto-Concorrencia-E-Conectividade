@@ -25,9 +25,10 @@ func DefaultWalletsDir() string {
 	return filepath.Join(home, ".vaijunto", "wallets")
 }
 
-func loadWalletForUser(walletsDir, email, expectedWalletAddr string) (*chain.Wallet, error) {
-	if expectedWalletAddr != "" {
-		if det, err := chain.DeterministicWallet(strings.ToLower(strings.TrimSpace(email))); err == nil {
+func loadWalletForUser(walletsDir, identifier, expectedWalletAddr string) (*chain.Wallet, error) {
+	key := strings.ToLower(strings.TrimSpace(identifier))
+	if expectedWalletAddr != "" && key != "" {
+		if det, err := chain.DeterministicWallet(key); err == nil {
 			if strings.EqualFold(det.Address.Hex(), expectedWalletAddr) {
 				return det, nil
 			}
@@ -36,7 +37,7 @@ func loadWalletForUser(walletsDir, email, expectedWalletAddr string) (*chain.Wal
 	if walletsDir == "" {
 		walletsDir = DefaultWalletsDir()
 	}
-	return chain.LoadOrCreateWallet(walletsDir, email)
+	return chain.LoadOrCreateWallet(walletsDir, key)
 }
 
 func fetchChainInfo(tcpClient *TCPClient, walletAddr string) (protocol.ChainInfoResponse, bool, error) {
@@ -90,6 +91,17 @@ func signAndRegisterOnChain(tcpClient *TCPClient, w *chain.Wallet, idHashHex, co
 		return err
 	}
 	if _, err := submitSignedTx(tcpClient, regTx); err != nil {
+		// Se o usuário já possui identidade global vinculada a este CPF (migração de empresa),
+		// atualiza apenas a empresa mantendo a mesma carteira, saldo e histórico de reputação.
+		freshInfo, fEnabled, fErr := fetchChainInfo(tcpClient, w.Address.Hex())
+		if fErr == nil && fEnabled {
+			updTx, _, uErr := chain.SignUpdateCompany(w, freshInfo.ChainID, freshInfo.Nonce, common.HexToAddress(freshInfo.IdentityAddress), companyID)
+			if uErr == nil {
+				if _, subErr := submitSignedTx(tcpClient, updTx); subErr == nil {
+					return nil
+				}
+			}
+		}
 		return fmt.Errorf("registrar identidade na blockchain: %w", err)
 	}
 

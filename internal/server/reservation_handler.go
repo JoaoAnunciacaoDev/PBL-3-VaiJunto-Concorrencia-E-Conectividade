@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/chain"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/consortium"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/enum"
 	"github.com/JoaoAnunciacaoDev/PBL---VaiJunto-Concorrencia-E-Conectividade/internal/models"
@@ -189,21 +191,33 @@ func (s *Server) reservationResponse(reservation models.Reservation) (protocol.R
 			}
 
 			remoteRide, err := s.fetchRemoteRide(peer.InternalURL, reservedSegment.RideID)
-			if err != nil {
-				return protocol.ReservationResponse{}, fmt.Errorf(
-					"buscar carona %s na empresa %s: %w",
-					reservedSegment.RideID, reservedSegment.CompanyID, err,
-				)
+			if err == nil {
+				s.cacheSingleRemoteRide(reservedSegment.CompanyID, remoteRide)
+			} else if cached, ok := s.getCachedRemoteRideByID(reservedSegment.RideID); ok {
+				remoteRide = cached
+				err = nil
 			}
+			if err == nil && remoteRide != nil {
+				driverID = remoteRide.DriverID
+				driverName = remoteRide.DriverName
+				driverWallet = remoteRide.DriverWallet
 
-			driverID = remoteRide.DriverID
-			driverName = remoteRide.DriverName
-			driverWallet = remoteRide.DriverWallet
+				for index := range remoteRide.Segments {
+					if remoteRide.Segments[index].ID == reservedSegment.SegmentID {
+						stage = &remoteRide.Segments[index]
+						break
+					}
+				}
+			}
+		}
 
-			for index := range remoteRide.Segments {
-				if remoteRide.Segments[index].ID == reservedSegment.SegmentID {
-					stage = &remoteRide.Segments[index]
-					break
+		// Se o servidor parceiro está caído e o trecho não estava em cache, reconstrói diretamente da blockchain
+		if stage == nil && s.chain != nil {
+			if chainStage, chainDriverWallet, ok := s.fetchStageFromChain(reservation.ID, reservedSegment.SegmentID); ok {
+				stage = chainStage
+				driverWallet = chainDriverWallet
+				if driverName == "" {
+					driverName = "Motorista (" + compID + " - via blockchain)"
 				}
 			}
 		}
@@ -430,4 +444,32 @@ func (s *Server) fetchRemoteRide(baseURL string, rideID uuid.UUID) (*models.Ride
 	}
 
 	return &ride, nil
+}
+
+func (s *Server) fetchStageFromChain(reservationID, segmentID uuid.UUID) (*models.Stage, string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	segs, err := s.chain.GetSegments(ctx, chain.UUIDToBytes32(reservationID))
+	if err != nil {
+		return nil, "", false
+	}
+	targetSegID := chain.UUIDToBytes32(segmentID)
+	for _, seg := range segs {
+		if seg.SegmentId == targetSegID {
+			st := models.StageStatusScheduled
+			if seg.Status == 1 {
+				st = models.StageStatusCompleted
+			}
+			dep := time.Unix(seg.DepartureAt.Int64(), 0)
+			return &models.Stage{
+				ID:          segmentID,
+				DepartureAt: dep,
+				ArrivalAt:   dep,
+				PriceCents:  int(seg.PriceCents.Int64()),
+				Status:      st,
+			}, seg.Driver.Hex(), true
+		}
+	}
+	return nil, "", false
 }
